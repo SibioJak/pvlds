@@ -23,6 +23,25 @@ var xr_active: bool = false
 var mouse_camera: Camera3D = null
 var hovered: ClickableQuad = null
 
+## FIX160: the VR-stick scroll switch, pushed by the room
+## (Room.set_vr_stick_scroll, from the config's vr_stick_scroll
+## key). OFF: VR hands emit no edge-scroll samples at all -
+## the VR controllers never scroll the wall. The gamepad and
+## the mouse never pass through here and are unaffected.
+var vr_scroll_enabled: bool = true
+## FIX160: the deliberate-input guard's per-hand arming
+## (XRController3D -> bool). A hand starts DISARMED at boot
+## and re-disarms whenever it leaves the tracked set (it
+## slept); while disarmed its edge-scroll sample is
+## neutralised, and it arms only once its ray has been
+## observed inside PointerEdgeScroll.VR_ARM_X - seen pointing
+## at the wall, not commanding a scroll. A bumped controller
+## lying wherever it fell can therefore never start the wall
+## moving; picking it up and pointing it at the wall arms it
+## on the way. Hover, lasers and clicks never consult this.
+var _scroll_armed: Dictionary = {}
+var _scroll_seen: Array[XRController3D] = [] ## the hands tracked at the last edge_scroll_samples call
+
 var _controllers: Array[XRController3D] = []
 var _lasers: Dictionary = {} ## XRController3D -> laser MeshInstance3D
 var _hand_dots: Dictionary = {} ## XRController3D -> hit marker
@@ -178,14 +197,38 @@ func hover_ray_sample() -> Dictionary:
 
 ## Spatial navigation samples are separate from picking and hover.
 ## Both hands may request a scroll without changing hover ownership.
+## FIX160: this is the one read point every wall's VR scroll
+## passes through, so the two FIX160 gates live here - the
+## switch (vr_scroll_enabled: no VR samples at all) and the
+## deliberate-input guard (a hand that (re)appeared since the
+## last call is disarmed until its ray is seen inside the arm
+## band; its sample is emitted neutralised until then).
 func edge_scroll_samples(camera: Camera3D, distance: float) -> Array[Dictionary]:
 	var samples: Array[Dictionary] = []
 	if xr_active:
 		if camera == null:
 			return samples
-		for ctrl: XRController3D in _tracked_controllers():
-			samples.append(PointerEdgeScroll.vr_sample(str(ctrl.tracker), camera.global_transform,
-				ctrl.global_position, -ctrl.global_transform.basis.z.normalized(), distance))
+		var tracked: Array[XRController3D] = _tracked_controllers()
+		# A hand absent from this call's tracked set has slept
+		# or vanished: its arming is forgotten, so its next
+		# appearance starts disarmed (the wake law). This
+		# bookkeeping runs whether or not the switch is on, so
+		# a wake that happens behind the switch is still a wake.
+		for seen: XRController3D in _scroll_seen:
+			if not tracked.has(seen):
+				_scroll_armed.erase(seen)
+		_scroll_seen = tracked
+		for ctrl: XRController3D in tracked:
+			if not vr_scroll_enabled:
+				continue
+			var sample: Dictionary = PointerEdgeScroll.vr_sample(str(ctrl.tracker), camera.global_transform,
+				ctrl.global_position, -ctrl.global_transform.basis.z.normalized(), distance)
+			if not bool(_scroll_armed.get(ctrl, false)):
+				if bool(sample.get("valid", false)) and absf(float(sample.get("x", 0.0))) <= PointerEdgeScroll.VR_ARM_X:
+					_scroll_armed[ctrl] = true
+				else:
+					sample["x"] = 0.0
+			samples.append(sample)
 	else:
 		samples.append(PointerEdgeScroll.mouse_sample(get_viewport().get_mouse_position(), get_viewport().get_visible_rect()))
 	return samples

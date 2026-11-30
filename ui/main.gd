@@ -331,6 +331,12 @@ var _decl_smoke_phase: int = 0
 var _decl_smoke_wait: int = 0
 var _decl_smoke_failures: int = 0
 var _decl_smoke_mode: String = "" ## PVLDS_DECL_SMOKE_MODE: "room" | "desk"
+var _smoke_vrstick: bool = false ## --pvlds-smoke-vrstick: FIX160 - drive the VR-stick takeover contract (guard + switch) through the real input paths
+var _vrstick_smoke_phase: int = 0
+var _vrstick_smoke_wait: int = 0
+var _vrstick_smoke_failures: int = 0
+var _vrstick_started: bool = false
+var _vrstick_done: bool = false
 var _smoke_setup_panel: bool = false ## --pvlds-smoke-setup-panel: drive the in-room SETUP panel contract once the room is up
 var _setup_panel_smoke_phase: int = 0
 var _setup_panel_smoke_wait: int = 0
@@ -902,6 +908,8 @@ func _ready() -> void:
 	if user_args.has("--pvlds-smoke-decl"):
 		_smoke_decl = true
 		_decl_smoke_mode = OS.get_environment("PVLDS_DECL_SMOKE_MODE")
+	if user_args.has("--pvlds-smoke-vrstick"):
+		_smoke_vrstick = true
 	if user_args.has("--pvlds-smoke-setup-panel"):
 		_smoke_setup_panel = true
 	if user_args.has("--pvlds-smoke-scanwall"):
@@ -1647,6 +1655,8 @@ func _process(_delta: float) -> void:
 		_drive_placard_smoke()
 	if _smoke_decl:
 		_drive_decl_smoke()
+	if _smoke_vrstick:
+		_drive_vrstick_smoke()
 	if _smoke_setup_panel:
 		_drive_setup_panel_smoke()
 	if _smoke_scanwall:
@@ -2786,6 +2796,25 @@ func _on_room_edge_arrows_toggled(on: bool) -> void:
 		_room.set_setup_panel_message("That arrows setting could NOT be saved - the config file is not writable, so the switch has been put back as it was.")
 
 
+## FIX160: the room SETUP panel's VR STICKS SCROLL WALL
+## dial - the edge-arrows terms exactly (flip + save, and a
+## failed save restores the config AND the dial, and says so
+## on the panel).
+func _on_room_vr_stick_scroll_toggled(on: bool) -> void:
+	if _config == null:
+		return
+	_config.vr_stick_scroll = on
+	if _config.save_to_disk():
+		if _room != null:
+			_room.set_setup_panel_message("VR sticks scroll wall: the VR controllers' sticks will scroll the wall." if on else "VR sticks scroll wall: the VR controllers' sticks will not scroll the wall.")
+		_refresh_setup_panel_health()
+		return
+	_config.vr_stick_scroll = not on
+	if _room != null:
+		_room.set_vr_stick_scroll(not on)
+		_room.set_setup_panel_message("That VR sticks setting could NOT be saved - the config file is not writable, so the switch has been put back as it was.")
+
+
 func _on_room_wovp_key_pasted(api_key: String) -> void:
 	if _config == null:
 		return
@@ -3153,12 +3182,14 @@ func _enter_room() -> void:
 		_room.wovp_key_pasted.connect(_on_room_wovp_key_pasted)
 		_room.pinemhi_watcher_toggled.connect(_on_room_pinemhi_watcher_toggled)
 		_room.edge_arrows_toggled.connect(_on_room_edge_arrows_toggled)
+		_room.vr_stick_scroll_toggled.connect(_on_room_vr_stick_scroll_toggled)
 		_room.wovp_submit_requested.connect(_on_room_wovp_submit_requested)
 		_room.wovp_key_test_requested.connect(_on_room_wovp_key_test)
 		_room.display_settings_changed.connect(_on_display_settings_changed)
 		_room.set_starfield_mode(_config.starfield_mode)
 		_room.set_pinemhi_manage_watcher(_config.pinemhi_manage_watcher) ## PINEMHI2 (Part B): the SETUP dial's standing value
 		_room.set_edge_arrows(_config.edge_arrows) ## FIX122: the SETUP dial's standing value (OFF by default)
+		_room.set_vr_stick_scroll(_config.vr_stick_scroll) ## FIX160: the SETUP dial's standing value (ON by default)
 		_room.set_wall_motion_mode(_config.wall_motion_mode)
 		_room.launch_requested.connect(_on_launch_requested)
 		_room.exit_requested.connect(_on_exit_requested)
@@ -5115,6 +5146,216 @@ func _finish_decl_smoke() -> void:
 		get_tree().quit(1)
 
 
+# --------------------------------------------- vrstick smoke
+
+## --pvlds-smoke-vrstick (FIX160): the VR-stick takeover
+## contract, driven through the REAL input paths - no
+## handler calls stand in for input anywhere below:
+## - the VR legs register fake hands with the real XRServer
+##   and set real tracker poses; the room's own poll reads
+##   them through the pointer rig exactly as it reads a
+##   headset's, and the wall's centre column is the witness.
+## - the gamepad leg feeds real InputEventJoypadMotion
+##   events through the Input singleton into the room's real
+##   pad poll, and focus movement is the witness.
+## - the switch legs press the SETUP panel's real dial and
+##   read the config FILE back through a fresh PvldsConfig.
+## The XR flag is forced on the setup-panel smoke's seam;
+## the staged config carries no vr_stick_scroll key, so the
+## default ON is itself the first leg.
+func _drive_vrstick_smoke() -> void:
+	match _vrstick_smoke_phase:
+		0:
+			if _room != null and _room.visible and _room.wall_ready:
+				print("VRSTICK: room ready after %d frames, %d msec" % [Engine.get_process_frames(), Time.get_ticks_msec()])
+				_vrstick_smoke_wait = 0
+				_vrstick_smoke_phase = 1
+			else:
+				_vrstick_smoke_wait += 1
+				if _vrstick_smoke_wait > 3600:
+					_vrstick_smoke_fail("the room never came up")
+					_finish_vrstick_smoke()
+		1:
+			if _vrstick_done:
+				_finish_vrstick_smoke()
+				return
+			_vrstick_smoke_wait += 1
+			if _vrstick_smoke_wait > 14400:
+				_vrstick_smoke_fail("the vrstick legs never finished")
+				_finish_vrstick_smoke()
+			elif not _vrstick_started and _room != null and _room.wall_ready and _vrstick_smoke_wait >= 4:
+				_vrstick_started = true
+				_vrstick_legs_async()
+
+
+func _vrstick_col() -> int:
+	if _room == null or _room._centre_index < 0:
+		return -1
+	return _room._grid_coord(_room._centre_index).x
+
+
+func _vrstick_pose(tracker: XRControllerTracker, dir: Vector3) -> void:
+	tracker.set_pose(&"aim", Transform3D(Basis.looking_at(dir.normalized(), Vector3.UP), Vector3.ZERO),
+		Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
+
+
+## The legs' waits are TIME-based, not frame counts: the
+## policy they judge dwells in seconds (ENTER_SEC 0.25), and
+## the harness's software renderer makes frame counts a
+## hostage to the box's mood.
+func _vrstick_wait_sec(sec: float) -> void:
+	var end: int = Time.get_ticks_msec() + int(sec * 1000.0)
+	while Time.get_ticks_msec() < end:
+		await get_tree().process_frame
+
+
+func _vrstick_wait_until(cond: Callable, timeout_sec: float) -> bool:
+	var end: int = Time.get_ticks_msec() + int(timeout_sec * 1000.0)
+	while Time.get_ticks_msec() < end:
+		if bool(cond.call()):
+			return true
+		await get_tree().process_frame
+	return bool(cond.call())
+
+
+func _vrstick_legs_async() -> void:
+	_vrstick_expect(_config != null and _config.vr_stick_scroll,
+		"default: the config loads vr_stick_scroll ON (no key staged)")
+	_vrstick_expect(_room.vr_stick_scroll(), "default: the room's dial stands ON")
+	_vrstick_expect(_room._rig.vr_scroll_enabled, "default: the rig's gate stands ON")
+	_room._xr_enabled = true
+	_room._rig.xr_active = true
+	var right: XRControllerTracker = XRControllerTracker.new()
+	right.name = &"right_hand"
+	right.hand = XRPositionalTracker.TRACKER_HAND_RIGHT
+	XRServer.add_tracker(right)
+	await _vrstick_wait_sec(0.3)
+	var col0: int = _vrstick_col()
+	# WAKE: the hand appears already deflected at the right
+	# edge - a bumped controller waking wherever it lies.
+	# Three seconds of dwell (twelve times the edge dwell):
+	# no step may fire.
+	_vrstick_pose(right, Vector3.FORWARD.rotated(Vector3.UP, deg_to_rad(-40.0)))
+	await _vrstick_wait_sec(3.0)
+	_vrstick_expect(_vrstick_col() == col0,
+		"wake: a controller appearing already deflected scrolls nothing (col %d -> %d)" % [col0, _vrstick_col()])
+	# ARM: the ray comes to centre - still nothing - and
+	# only then does a deliberate deflection scroll.
+	_vrstick_pose(right, Vector3.FORWARD)
+	await _vrstick_wait_sec(0.5)
+	_vrstick_expect(_vrstick_col() == col0, "arm: a centred ray scrolls nothing")
+	_vrstick_pose(right, Vector3.FORWARD.rotated(Vector3.UP, deg_to_rad(-40.0)))
+	var moved: bool = await _vrstick_wait_until(func() -> bool: return _vrstick_col() >= col0 + 2, 25.0)
+	_vrstick_expect(moved, "deliberate: centre-then-deflect scrolls the wall (col %d -> %d)" % [col0, _vrstick_col()])
+	_vrstick_pose(right, Vector3.FORWARD)
+	await _vrstick_wait_sec(0.5)
+	# RE-WAKE: the hand sleeps and wakes deflected the other
+	# way - disarmed again on the wake.
+	var col1: int = _vrstick_col()
+	right.invalidate_pose(&"aim")
+	await _vrstick_wait_sec(0.5)
+	_vrstick_pose(right, Vector3.FORWARD.rotated(Vector3.UP, deg_to_rad(40.0)))
+	await _vrstick_wait_sec(3.0)
+	_vrstick_expect(_vrstick_col() == col1,
+		"re-wake: a controller waking already deflected scrolls nothing - it re-disarmed (col %d -> %d)" % [col1, _vrstick_col()])
+	_vrstick_pose(right, Vector3.FORWARD)
+	await _vrstick_wait_sec(0.5)
+	# The panel: the dial stands, its label on one line, and
+	# a press reaches the config file.
+	_room._activate(_room.rail_quad("desk"))
+	var panel_up: bool = await _vrstick_wait_until(func() -> bool: return _room.is_setup_panel_up(), 10.0)
+	_vrstick_expect(panel_up, "panel: SETUP opens through the rail")
+	var vq: ClickableQuad = _room.setup_panel_vrsticks_quad()
+	_vrstick_expect(vq != null, "panel: the VR STICKS SCROLL WALL dial stands")
+	if vq != null:
+		# Readiness is the setup-panel smoke's "dressed"
+		# condition, not a non-null texture (a button wears a
+		# placeholder from build): the panel face at full size
+		# and this button's own texture at its fill size.
+		await _vrstick_wait_until(func() -> bool:
+			var f: ClickableQuad = _room.setup_panel_face_quad()
+			return f != null and f.current_texture() != null \
+				and f.current_texture().get_size() == Vector2(RoomSpecs.SETUP_PANEL_FACE_PX), 20.0)
+		await _vrstick_wait_until(func() -> bool:
+			return vq.current_texture() != null and vq.current_texture().get_size() == Vector2(1372, 116), 20.0)
+		_vrstick_expect(_setup_panel_button_one_band(vq),
+			"panel: VR STICKS SCROLL WALL stands on one line inside its face")
+		# The grab reads the last PRESENTED frame: give the
+		# renderer a beat to present one with the fills landed
+		# (under the harness's software renderer a same-tick
+		# grab can catch the placeholder frame).
+		await _vrstick_wait_sec(0.6)
+		_vrstick_save_grab("vrstick_panel.png")
+		_room._activate(vq)
+		await _vrstick_wait_sec(0.3)
+		_vrstick_expect(not _room.vr_stick_scroll() and not _config.vr_stick_scroll,
+			"switch: one press turns the dial (and the config) OFF")
+		var reloaded: PvldsConfig = PvldsConfig.new()
+		_vrstick_expect(reloaded.load_from_disk() and not reloaded.vr_stick_scroll,
+			"switch: the OFF state is in the config file (a fresh load reads it)")
+	_room._activate(_room.setup_panel_back_quad())
+	var panel_down: bool = await _vrstick_wait_until(func() -> bool: return not _room.is_setup_panel_up(), 10.0)
+	_vrstick_expect(panel_down, "panel: BACK closes the panel")
+	# SWITCH OFF: a deliberate centre-then-deflect from the
+	# VR hand scrolls nothing at all now.
+	var col2: int = _vrstick_col()
+	_vrstick_pose(right, Vector3.FORWARD.rotated(Vector3.UP, deg_to_rad(-40.0)))
+	await _vrstick_wait_sec(3.0)
+	_vrstick_expect(_vrstick_col() == col2,
+		"switch OFF: deliberate VR deflection scrolls nothing (col %d -> %d)" % [col2, _vrstick_col()])
+	_vrstick_pose(right, Vector3.FORWARD)
+	# GAMEPAD: the pad's stick still moves focus with the VR
+	# switch OFF - the switch never touches the pad road.
+	var focus_before: ClickableQuad = _room.focused_quad()
+	await _input_feed_axis(JOY_AXIS_LEFT_X, 1.0)
+	var focus_moved: bool = await _vrstick_wait_until(func() -> bool: return _room.focused_quad() != focus_before, 6.0)
+	await _input_feed_axis(JOY_AXIS_LEFT_X, 0.0)
+	_vrstick_expect(focus_moved,
+		"gamepad: the pad stick still moves focus with the VR switch OFF")
+	# Restore ON; the file follows back (the panel is left as
+	# it was found).
+	_room._activate(_room.rail_quad("desk"))
+	await _vrstick_wait_until(func() -> bool: return _room.is_setup_panel_up(), 10.0)
+	_room._activate(_room.setup_panel_vrsticks_quad())
+	await _vrstick_wait_sec(0.3)
+	var reloaded2: PvldsConfig = PvldsConfig.new()
+	_vrstick_expect(reloaded2.load_from_disk() and reloaded2.vr_stick_scroll,
+		"switch: the restored ON state is in the config file")
+	_room._activate(_room.setup_panel_back_quad())
+	await _vrstick_wait_sec(0.2)
+	_vrstick_done = true
+
+
+func _vrstick_expect(cond: bool, label: String) -> void:
+	if cond:
+		print("  ok - vrstick smoke: ", label)
+	else:
+		_vrstick_smoke_fail(label)
+
+
+func _vrstick_smoke_fail(label: String) -> void:
+	_vrstick_smoke_failures += 1
+	printerr("  FAIL - vrstick smoke: ", label)
+
+
+func _vrstick_save_grab(name: String) -> void:
+	var dir: String = OS.get_environment("PVLDS_GRAB_DIR")
+	if dir == "":
+		return
+	var img: Image = get_viewport().get_texture().get_image()
+	var err: Error = img.save_png(dir.path_join(name))
+	print("VRSTICK GRAB: ", name, " err=", err, " size=", img.get_size())
+
+
+func _finish_vrstick_smoke() -> void:
+	if _vrstick_smoke_failures == 0:
+		print("PVLDS VRSTICK SMOKE: PASS")
+		get_tree().quit(0)
+	else:
+		printerr("PVLDS VRSTICK SMOKE: FAIL (%d)" % _vrstick_smoke_failures)
+		get_tree().quit(1)
+
+
 # --------------------------------------------- setup panel smoke
 
 ## --pvlds-smoke-setup-panel: the in-room SETUP panel contract.
@@ -5453,9 +5694,14 @@ func _setup_panel_bottom_clears_numbers() -> bool:
 	# sixth row, under the watcher) - the clearance reads off
 	# it; the watcher quad stands as the fallback while the
 	# panel is still being built.
+	# FIX160: the lowest quad is the VR STICKS dial now (the
+	# seventh row, under the arrows) - the clearance reads
+	# off it; the arrows quad stands as the fallback.
 	if _room == null or _room._numbers_label == null:
 		return false
-	var lowest: ClickableQuad = _room.setup_panel_arrows_quad()
+	var lowest: ClickableQuad = _room.setup_panel_vrsticks_quad()
+	if lowest == null:
+		lowest = _room.setup_panel_arrows_quad()
 	if lowest == null:
 		lowest = _room.setup_panel_watcher_quad()
 	if lowest == null:
@@ -5569,9 +5815,23 @@ func _setup_panel_surface_assertions() -> void:
 	_room._activate(_room.setup_panel_arrows_quad())
 	_setup_panel_expect(_config != null and not _config.edge_arrows and not _room.edge_arrows(),
 		"edge arrows: a second press turns the dial (and the config) back OFF")
+	# FIX160: the VR STICKS SCROLL WALL dial flips the config
+	# and the room together - pressed twice, so the panel is
+	# left as it was found (ON, the default: the staged config
+	# carries no key). The gate itself (the rig emitting no VR
+	# samples while OFF) is proven by the FIX160 legs.
+	_setup_panel_expect(_config != null and _config.vr_stick_scroll,
+		"vr sticks: the dial starts ON (the config carries no key - the default is ON)")
+	_room._activate(_room.setup_panel_vrsticks_quad())
+	_setup_panel_expect(_config != null and not _config.vr_stick_scroll and not _room.vr_stick_scroll(),
+		"vr sticks: one press turns the dial (and the config) OFF")
+	_room._activate(_room.setup_panel_vrsticks_quad())
+	_setup_panel_expect(_config != null and _config.vr_stick_scroll and _room.vr_stick_scroll(),
+		"vr sticks: a second press turns the dial (and the config) back ON")
 	_setup_panel_expect(_room.setup_panel_ipdb_quad() != null, "XR setup: the panel has RE-APPLY IPDB DATA")
 	_setup_panel_expect(_room.setup_panel_watcher_quad() != null, "XR setup: the panel has PINEMHI WATCHER (the watcher dial row)")
 	_setup_panel_expect(_room.setup_panel_arrows_quad() != null, "XR setup: the panel has EDGE ARROWS (the chevron dial row, FIX122)")
+	_setup_panel_expect(_room.setup_panel_vrsticks_quad() != null, "XR setup: the panel has VR STICKS SCROLL WALL (the VR-controller scroll dial row, FIX160)")
 	_setup_panel_expect(not _room.has_method("setup_panel_hyper_quad"), "XR setup: the panel has NO HYPERSPACE row (FIX138: the dial is deleted with the warp)")
 	_setup_panel_expect(_room.setup_panel_back_quad() != null, "XR setup: the panel has BACK")
 	# PANELFIT (item 1): the reseated panel's bottom clears

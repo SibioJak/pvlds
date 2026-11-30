@@ -116,6 +116,16 @@ const WALL_MOTION_MODES: Array[String] = ["stepped"]
 ## scrolling itself never consults this key - only the
 ## chevrons do.
 var edge_arrows: bool = false
+## FIX160: the VR-stick scroll switch. ON (the default - a
+## config without the key loads ON): the VR controllers can
+## scroll the wall (their edge-scroll road, under the pointer
+## rig's deliberate-input guard). OFF: the VR controllers
+## never scroll the wall, however deliberate; the gamepad is
+## unaffected. The switch lives on BOTH setup surfaces over
+## this one key, like edge_arrows: the in-room SETUP panel
+## (VR STICKS SCROLL WALL: ON/OFF) and the desktop screen's
+## session switches.
+var vr_stick_scroll: bool = true
 ## FIX131: the loading hyperspace dial. While a table loads,
 ## FIX138: the hyper_spin key (the deleted hyperspace dial's
 ## setting) is no longer read or written. A config written
@@ -239,6 +249,7 @@ func load_from_disk() -> bool:
 	hold_exit_enabled = bool(d.get("hold_exit_enabled", true))
 	pinemhi_manage_watcher = bool(d.get("pinemhi_manage_watcher", false))
 	edge_arrows = bool(d.get("edge_arrows", false))
+	vr_stick_scroll = bool(d.get("vr_stick_scroll", true))
 	screenshots_folder = str(d.get("screenshots_folder", ""))
 	update_feed_url = str(d.get("update_feed_url", ""))
 	# OPTIMIZE: any stored gait coerces to the one gait -
@@ -271,6 +282,7 @@ func save_to_disk() -> bool:
 	d["hold_exit_enabled"] = hold_exit_enabled
 	d["pinemhi_manage_watcher"] = pinemhi_manage_watcher
 	d["edge_arrows"] = edge_arrows
+	d["vr_stick_scroll"] = vr_stick_scroll
 	d["screenshots_folder"] = screenshots_folder
 	d["update_feed_url"] = update_feed_url
 	wall_motion_mode = "stepped" ## OPTIMIZE: saves write the one gait, whatever a caller left standing in the var

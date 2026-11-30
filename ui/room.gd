@@ -30,6 +30,7 @@ signal wovp_submit_requested(challenge_id: String, photo_path: String) ## ROOMSU
 signal display_settings_changed ## a SETUP display dial turned (the starfield): Main persists the room's standing values to the config
 signal pinemhi_watcher_toggled(on: bool) ## PINEMHI2 (Part B): the SETUP panel's PINEMHI WATCHER dial flipped: Main flips + saves the config's watcher-management toggle (the room never holds config)
 signal edge_arrows_toggled(on: bool) ## FIX122: the SETUP panel's EDGE ARROWS dial flipped: Main flips + saves the config's edge-arrows toggle (the room never holds config)
+signal vr_stick_scroll_toggled(on: bool) ## FIX160: the SETUP panel's VR STICKS SCROLL WALL dial flipped: Main flips + saves the config's vr_stick_scroll toggle (the room never holds config)
 
 const PAGE_COLS: int = 4
 const PAGE_ROWS: int = 3
@@ -1272,6 +1273,8 @@ var _setup_panel_ipdb_btn: ClickableQuad = null ## CARDBACK/IPDBFIX: RE-APPLY IP
 var _setup_panel_watcher_btn: ClickableQuad = null ## PINEMHI2 (Part B): PINEMHI WATCHER: ON/OFF - the watcher-management dial, a full-width row under BACK's row (the panel's PINemHi presence is its face line; the dial stands beside it in the button stack)
 var _setup_panel_arrows_btn: ClickableQuad = null ## FIX122: EDGE ARROWS: ON/OFF - the edge-scroll chevron dial, a full-width row under the watcher row (OFF by default - the player hates the chevrons)
 var _edge_arrows: bool = false ## FIX122: the dial's standing value, pushed by Main from the config (set_edge_arrows); a press flips it here and reports via edge_arrows_toggled - Main owns the save
+var _setup_panel_vrsticks_btn: ClickableQuad = null ## FIX160: VR STICKS SCROLL WALL: ON/OFF - the VR-controller scroll dial, a full-width row under the arrows row (ON by default - Chris's ruling: the guard carries the bump fix, the dial is the player's own off)
+var _vr_stick_scroll: bool = true ## FIX160: the dial's standing value, pushed by Main from the config (set_vr_stick_scroll); a press flips it here and reports via vr_stick_scroll_toggled - Main owns the save. The room also pushes it into the pointer rig, where the gate lives
 var _setup_btn_tex: Dictionary = {} ## ENDGAME (Part B): panel button quad -> [rest_tex, lifted_tex] - both dresses rendered at fill time, swapped on focus (the strip's discipline: the material change must never wait on a render)
 var _setup_btn_home: Dictionary = {} ## ENDGAME (Part B): panel button quad -> its built position; the focused button lifts toward the eye off this home
 const SETUP_BTN_LIFT: float = 0.02 ## ENDGAME (Part B): the focused panel button's bevel-lift toward the eye (the strip sections lift 0.032 off a wider bar; a button is a smaller piece of furniture)
@@ -1752,6 +1755,7 @@ func _build_rigs() -> void:
 	_rig = PointerRig.new()
 	add_child(_rig)
 	_rig.xr_active = _xr_enabled
+	_rig.vr_scroll_enabled = _vr_stick_scroll ## FIX160: the switch's standing value reaches the gate at build; set_vr_stick_scroll keeps it current
 	_rig.mouse_camera = _desk_camera
 	_rig.setup_controllers(origin)
 	_rig.hover_changed.connect(_on_hover_changed)
@@ -8589,6 +8593,8 @@ func _refresh_focusables() -> void:
 			_focusables.append(_setup_panel_watcher_btn)
 		if _setup_panel_arrows_btn != null:
 			_focusables.append(_setup_panel_arrows_btn)
+		if _setup_panel_vrsticks_btn != null:
+			_focusables.append(_setup_panel_vrsticks_btn)
 		if _setup_panel_back_btn != null:
 			_focusables.append(_setup_panel_back_btn)
 	elif _submit_panel_up:
@@ -8678,7 +8684,7 @@ func _apply_setup_panel_button_dress() -> void:
 			_setup_panel_wovp_paste_btn, _setup_panel_wovp_test_btn,
 			_setup_panel_stars_btn,
 			_setup_panel_ipdb_btn, _setup_panel_back_btn, _setup_panel_watcher_btn,
-			_setup_panel_arrows_btn]:
+			_setup_panel_arrows_btn, _setup_panel_vrsticks_btn]:
 		if bq == null:
 			continue
 		var lifted: bool = bq == _focused
@@ -8746,6 +8752,8 @@ func _refresh_quad_states() -> void:
 		all.append(_setup_panel_watcher_btn)
 	if _setup_panel_arrows_btn != null:
 		all.append(_setup_panel_arrows_btn)
+	if _setup_panel_vrsticks_btn != null:
+		all.append(_setup_panel_vrsticks_btn)
 	if _setup_panel_back_btn != null:
 		all.append(_setup_panel_back_btn)
 	# ROOMSUBMIT: the submit panel's stops take visual
@@ -9618,6 +9626,14 @@ func _activate(quad: ClickableQuad) -> void:
 				set_setup_panel_message("Edge arrows: the wall's edge chevrons will show when a scroll is available - saving..." if _edge_arrows else "Edge arrows: the wall's edge chevrons will stay hidden - saving...")
 				edge_arrows_toggled.emit(_edge_arrows)
 				_update_scroll_arrows()
+				_request_setup_panel_render(true)
+			"setup_setting_vr_stick_scroll":
+				quad.pulse()
+				_vr_stick_scroll = not _vr_stick_scroll
+				if _rig != null:
+					_rig.vr_scroll_enabled = _vr_stick_scroll
+				set_setup_panel_message("VR sticks scroll wall: the VR controllers' sticks will scroll the wall - saving..." if _vr_stick_scroll else "VR sticks scroll wall: the VR controllers' sticks will not scroll the wall - saving...")
+				vr_stick_scroll_toggled.emit(_vr_stick_scroll)
 				_request_setup_panel_render(true)
 		return
 	if _submit_panel_up:
@@ -10980,6 +10996,7 @@ func clear_setup_panel() -> void:
 		_setup_panel_ipdb_btn = null
 		_setup_panel_watcher_btn = null
 		_setup_panel_arrows_btn = null
+		_setup_panel_vrsticks_btn = null
 		_setup_panel_back_btn = null
 		_setup_btn_tex.clear()
 		_setup_btn_home.clear()
@@ -11046,6 +11063,10 @@ func setup_panel_arrows_quad() -> ClickableQuad:
 	return _setup_panel_arrows_btn
 
 
+func setup_panel_vrsticks_quad() -> ClickableQuad:
+	return _setup_panel_vrsticks_btn
+
+
 
 ## PINEMHI2 (Part B): the watcher dial's standing value -
 ## Main pushes the config's toggle in at room entry (the
@@ -11079,6 +11100,27 @@ func set_edge_arrows(on: bool) -> void:
 
 func edge_arrows() -> bool:
 	return _edge_arrows
+
+
+## FIX160: the VR-stick scroll dial's standing value - Main
+## pushes the config's toggle in at room entry (the room
+## never holds config), a press on the dial flips the local
+## value and reports it (vr_stick_scroll_toggled), and Main
+## calls back here if its save failed, so the dial never
+## shows a state the config does not hold. The value is
+## pushed into the pointer rig at once: the rig's sample
+## gate is where the switch acts, so flipping applies
+## without leaving the panel.
+func set_vr_stick_scroll(on: bool) -> void:
+	_vr_stick_scroll = on
+	if _rig != null:
+		_rig.vr_scroll_enabled = on
+	if _setup_panel_up:
+		_request_setup_panel_render(true)
+
+
+func vr_stick_scroll() -> bool:
+	return _vr_stick_scroll
 
 
 ## PASTE KEY: the room's paste field. VR has no keyboard,
@@ -11191,6 +11233,13 @@ func _build_setup_panel() -> void:
 	# the numbers line, inside PANELFIT's 3-degree law. A
 	# sixth row at the old pitch would have landed at 1.9
 	# degrees and failed the clearance leg.
+	# FIX160: the VR STICKS dial adds a seventh row, so the
+	# pitch compresses again, 0.21 -> 0.185 (rows at 0.0 /
+	# -0.185 / -0.37 / -0.555 / -0.74 / -0.925 / -1.11) and
+	# the bottom stands at local -1.195, world y 0.125 -
+	# about 4.2 degrees above the numbers line by the same
+	# arithmetic, still inside the 3-degree law (the
+	# PANELFIT leg reads the new lowest quad and judges).
 	# PANEL112 (item 2): the face grows UP to hold the
 	# sectioned body at the standing body size - the fit
 	# law's own term. The bottom stays at local +0.14 (the
@@ -11220,11 +11269,11 @@ func _build_setup_panel() -> void:
 	# the standing state in words.
 	_setup_panel_wovp_paste_btn = ClickableQuad.new()
 	_setup_panel_wovp_paste_btn.setup("setup_panel_wovp_paste", "", placeholder, Vector2(0.98, 0.17))
-	_setup_panel_wovp_paste_btn.position = Vector3(-0.515, -0.21, 0.0)
+	_setup_panel_wovp_paste_btn.position = Vector3(-0.515, -0.185, 0.0)
 	_setup_panel.add_child(_setup_panel_wovp_paste_btn)
 	_setup_panel_wovp_test_btn = ClickableQuad.new()
 	_setup_panel_wovp_test_btn.setup("setup_panel_wovp_test", "", placeholder, Vector2(0.98, 0.17))
-	_setup_panel_wovp_test_btn.position = Vector3(0.515, -0.21, 0.0)
+	_setup_panel_wovp_test_btn.position = Vector3(0.515, -0.185, 0.0)
 	_setup_panel.add_child(_setup_panel_wovp_test_btn)
 	# The display dial row (the GRAD FIX round; the WING
 	# dial retired with the wing itself in GRADFIX6 - the
@@ -11242,7 +11291,7 @@ func _build_setup_panel() -> void:
 	# that could not change anything.
 	_setup_panel_stars_btn = ClickableQuad.new()
 	_setup_panel_stars_btn.setup("setup_setting_stars", "", placeholder, Vector2(2.01, 0.17))
-	_setup_panel_stars_btn.position = Vector3(0.0, -0.42, 0.0)
+	_setup_panel_stars_btn.position = Vector3(0.0, -0.37, 0.0)
 	_setup_panel.add_child(_setup_panel_stars_btn)
 	# The last two-column row (CARDBACK/IPDBFIX): RE-APPLY
 	# IPDB DATA shares it with BACK - the bundled snapshot's
@@ -11250,11 +11299,11 @@ func _build_setup_panel() -> void:
 	# panel only asks.
 	_setup_panel_ipdb_btn = ClickableQuad.new()
 	_setup_panel_ipdb_btn.setup("setup_panel_ipdb", "", placeholder, Vector2(0.98, 0.17))
-	_setup_panel_ipdb_btn.position = Vector3(-0.515, -0.63, 0.0)
+	_setup_panel_ipdb_btn.position = Vector3(-0.515, -0.555, 0.0)
 	_setup_panel.add_child(_setup_panel_ipdb_btn)
 	_setup_panel_back_btn = ClickableQuad.new()
 	_setup_panel_back_btn.setup("setup_panel_back", "", placeholder, Vector2(0.98, 0.17))
-	_setup_panel_back_btn.position = Vector3(0.515, -0.63, 0.0)
+	_setup_panel_back_btn.position = Vector3(0.515, -0.555, 0.0)
 	_setup_panel.add_child(_setup_panel_back_btn)
 	# The watcher row (PINEMHI2 Part B): one full-width dial
 	# under the BACK row - PINEMHI WATCHER: ON/OFF, the STARS
@@ -11266,7 +11315,7 @@ func _build_setup_panel() -> void:
 	# stack directly beneath it.
 	_setup_panel_watcher_btn = ClickableQuad.new()
 	_setup_panel_watcher_btn.setup("setup_setting_pinemhi_watcher", "", placeholder, Vector2(2.01, 0.17))
-	_setup_panel_watcher_btn.position = Vector3(0.0, -0.84, 0.0)
+	_setup_panel_watcher_btn.position = Vector3(0.0, -0.74, 0.0)
 	_setup_panel.add_child(_setup_panel_watcher_btn)
 	# The arrows row (FIX122): one full-width dial under the
 	# watcher row - EDGE ARROWS: ON/OFF, the STARS dial's
@@ -11276,8 +11325,20 @@ func _build_setup_panel() -> void:
 	# stay hidden until the player asks for them.
 	_setup_panel_arrows_btn = ClickableQuad.new()
 	_setup_panel_arrows_btn.setup("setup_setting_edge_arrows", "", placeholder, Vector2(2.01, 0.17))
-	_setup_panel_arrows_btn.position = Vector3(0.0, -1.05, 0.0)
+	_setup_panel_arrows_btn.position = Vector3(0.0, -0.925, 0.0)
 	_setup_panel.add_child(_setup_panel_arrows_btn)
+	# The VR sticks row (FIX160): one full-width dial under
+	# the arrows row - VR STICKS SCROLL WALL: ON/OFF, the
+	# STARS dial's terms (the label states the standing
+	# value; a press flips it in the room at once and Main
+	# persists it via vr_stick_scroll_toggled). ON by
+	# default (Chris's ruling): the deliberate-input guard
+	# carries the bump fix for everyone; this dial is the
+	# player's own off for the VR controllers' wall scroll.
+	_setup_panel_vrsticks_btn = ClickableQuad.new()
+	_setup_panel_vrsticks_btn.setup("setup_setting_vr_stick_scroll", "", placeholder, Vector2(2.01, 0.17))
+	_setup_panel_vrsticks_btn.position = Vector3(0.0, -1.11, 0.0)
+	_setup_panel.add_child(_setup_panel_vrsticks_btn)
 	# ENDGAME (Part B): the panel's buttons wear the machined
 	# dress - their focus read is the bevel-lift (lifted
 	# gradient + a step toward the eye), not the frame, so
@@ -11288,7 +11349,7 @@ func _build_setup_panel() -> void:
 			_setup_panel_wovp_paste_btn, _setup_panel_wovp_test_btn,
 			_setup_panel_stars_btn,
 			_setup_panel_ipdb_btn, _setup_panel_back_btn, _setup_panel_watcher_btn,
-			_setup_panel_arrows_btn]:
+			_setup_panel_arrows_btn, _setup_panel_vrsticks_btn]:
 		bq.suppress_frame = true
 		_setup_btn_home[bq] = bq.position
 	if _setup_downloader == null:
@@ -11357,6 +11418,7 @@ func _fill_setup_panel_textures(gen: int) -> void:
 		[_setup_panel_back_btn, "BACK", true, Vector2i(672, 116)],
 		[_setup_panel_watcher_btn, "PINEMHI WATCHER: " + ("ON" if _pinemhi_manage_watcher else "OFF"), false, Vector2i(1372, 116)],
 		[_setup_panel_arrows_btn, "EDGE ARROWS: " + ("ON" if _edge_arrows else "OFF"), false, Vector2i(1372, 116)],
+		[_setup_panel_vrsticks_btn, "VR STICKS SCROLL WALL: " + ("ON" if _vr_stick_scroll else "OFF"), false, Vector2i(1372, 116)],
 	]
 	for lifted_pass: bool in [false, true]:
 		for b: Array in btns:

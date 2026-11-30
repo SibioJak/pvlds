@@ -21,6 +21,7 @@ var _exe_edit: LineEdit
 var _args_edit: LineEdit
 var _herding_check: CheckBox
 var _edge_arrows_check: CheckBox ## FIX123: the Edge Arrows session switch - the desktop face of the config's edge_arrows key (FIX122 put the dial on the in-room SETUP panel)
+var _vr_stick_check: CheckBox ## FIX160: the VR Sticks Scroll Wall session switch - the desktop face of the config's vr_stick_scroll key (the dial stands on the in-room SETUP panel)
 var _db_edit: LineEdit
 var _folder_rows: VBoxContainer
 var _folder_edits: Array[LineEdit] = []
@@ -1160,6 +1161,21 @@ func _build_ui() -> void:
 	edge_arrows_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	edge_arrows_note.add_theme_color_override("font_color", RoomSpecs.STRIP_LABEL_REST)
 	step4.add_child(edge_arrows_note)
+	# FIX160: the VR Sticks Scroll Wall switch - the desktop
+	# face of the config's vr_stick_scroll key, on the Edge
+	# Arrows pattern (a session switch beside it): same
+	# switch, same key, one truth, and the flip saves on the
+	# spot through the same apply.
+	_vr_stick_check = CheckBox.new()
+	_vr_stick_check.text = "VR sticks scroll the wall"
+	_vr_stick_check.tooltip_text = "In the headset room, pointing a VR controller at the game wall's left or right edge scrolls the wall. Turn this off and the VR controllers never scroll the wall — the gamepad is unaffected. The same switch stands on the in-VR setup panel."
+	_vr_stick_check.toggled.connect(func(_on: bool) -> void: _apply_session_settings())
+	step4.add_child(_vr_stick_check)
+	var vr_stick_note: Label = Label.new()
+	vr_stick_note.text = "In the headset room, the VR controllers scroll the game wall at its edges — on by default."
+	vr_stick_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vr_stick_note.add_theme_color_override("font_color", RoomSpecs.STRIP_LABEL_REST)
+	step4.add_child(vr_stick_note)
 
 	# CHECKLIST: the optional steps' way out, at each
 	# step's foot - "Skip for now", shown only in checklist
@@ -1431,14 +1447,16 @@ func _fill_from_config() -> void:
 
 
 ## The session widgets from the config - the fill half of the
-## live-settings pair (see _apply_session_settings). Two session
-## switches stand: Focus herding, and (FIX123) Edge arrows. (The
+## live-settings pair (see _apply_session_settings). Three session
+## switches stand: Focus herding, (FIX123) Edge arrows, and
+## (FIX160) VR sticks scroll the wall. (The
 ## close duty lost its checkbox when the exit model was
 ## simplified - the watchdog closes the editor unconditionally
 ## now - and hold-to-exit was stricken outright, 2026-10-22.)
 func _fill_session_widgets() -> void:
 	_herding_check.button_pressed = _config.focus_herding
 	_edge_arrows_check.button_pressed = _config.edge_arrows
+	_vr_stick_check.button_pressed = _config.vr_stick_scroll
 
 
 func _collect_into_config() -> void:
@@ -1465,6 +1483,7 @@ func _collect_into_config() -> void:
 func _collect_session_settings() -> void:
 	_config.focus_herding = _herding_check.button_pressed
 	_config.edge_arrows = _edge_arrows_check.button_pressed
+	_config.vr_stick_scroll = _vr_stick_check.button_pressed
 
 
 ## The session switches (focus herding, edge arrows) are live
@@ -1484,6 +1503,7 @@ func _apply_session_settings() -> void:
 		return
 	var prev_herding: bool = _config.focus_herding
 	var prev_edge_arrows: bool = _config.edge_arrows
+	var prev_vr_stick_scroll: bool = _config.vr_stick_scroll
 	_collect_session_settings()
 	if _config.save_to_disk():
 		_mark_step_done(3)
@@ -1493,6 +1513,7 @@ func _apply_session_settings() -> void:
 		return
 	_config.focus_herding = prev_herding
 	_config.edge_arrows = prev_edge_arrows
+	_config.vr_stick_scroll = prev_vr_stick_scroll
 	_filling_from_config = true
 	_fill_session_widgets()
 	_filling_from_config = false

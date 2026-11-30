@@ -5,6 +5,15 @@ extends RefCounted
 ## cards and collision hits do not participate in scrolling decisions.
 const MOUSE_EDGE_FRACTION: float = 0.12
 const VR_EDGE_ANGLE_RAD: float = deg_to_rad(35.0)
+## FIX160: the arming band for a VR hand's edge-scroll sample,
+## in the same x units observe() zones on (1.0 = the edge).
+## A hand (re)appears DISARMED for wall scroll and arms only
+## once its ray has been observed inside this band - the pose
+## road's "centred", proportionally the FIX114 stick law's
+## neutral band against its step threshold (0.30 / 0.55).
+## The pointer rig keeps the per-hand arming; this class only
+## names the line.
+const VR_ARM_X: float = 0.55
 const RELEASE_RATIO: float = 0.84
 const ENTER_SEC: float = 0.25
 const REPEAT_SEC: float = 0.12
