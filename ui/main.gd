@@ -12883,9 +12883,10 @@ func _nav_restore_favorites(saved: Array) -> void:
 ## Leg 8: X flags favorites (Chris's proposal, 2026-10-25).
 ## Driven through the real input poll: X on a focused card
 ## toggles the favorite in the store AND the persisted file,
-## and the card's face re-renders in place carrying the mark
-## (the panel face's FAVORITE chip in its spec; the art
-## face's star badge, pixel-proven through the factory). X
+## and the mark lands on the standing card in place (the
+## panel face re-renders with its FAVORITE chip; the art
+## face's star badge is a shader uniform since FIX162 — no
+## re-render — pixel-proven through the factory). X
 ## on a rail stop and X during the load wait are inert. The
 ## favorites-filter edge: X-ing OFF removes the card - focus
 ## lands on the panel that took its slot; X-ing off the last
@@ -12960,12 +12961,21 @@ func _nav_leg_favorites_async() -> void:
 	var star_on: int = await _nav_star_pixels(art_game, flat)
 	_nav_expect(star_on > 100,
 		"X: the art face wears the star badge while favorited (got %d px)" % star_on)
+	# FIX162 re-point: the art card's face no longer re-renders
+	# on a favourite toggle — the star is a shader uniform on
+	# the standing card. The leg's intent (the toggle lands on
+	# the standing card, in place) is now judged on the
+	# uniform: the badge mask's favourite bit must arrive
+	# while the bound art texture stays exactly the same
+	# texture (the no-re-render property itself).
 	guard = 0
-	while _room._panels[art_idx].current_texture() == art_face_before and guard < 600:
+	while int(_room.face_uniform_snapshot(base + art_idx).get("badge_mask", 0)) & 1 == 0 and guard < 600:
 		await get_tree().process_frame
 		guard += 1
-	_nav_expect(_room._panels[art_idx].current_texture() != art_face_before,
-		"X: the art card's face re-renders in place")
+	_nav_expect(int(_room.face_uniform_snapshot(base + art_idx).get("badge_mask", 0)) & 1 == 1,
+		"X: the art card's star badge lands in place (shader uniform, no re-render)")
+	_nav_expect(_room._panels[art_idx].current_texture() == art_face_before,
+		"X: the art card's face texture does not re-render on a favourite toggle (FIX162)")
 	await _nav_feed_button(JOY_BUTTON_X)
 	_nav_expect(not _state.is_favorite(art_game.game_id),
 		"X: the art card's favorite clears")
