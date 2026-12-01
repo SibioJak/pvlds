@@ -608,6 +608,30 @@ var _smoke_snappybench: bool = false ## --pvlds-smoke-snappybench: the SNAPPY ro
 var _smoke_facecache: bool = false ## --pvlds-smoke-facecache: FACECACHE round - fast stick-tap chains across the full shelf TWICE at field cadence (~320 ms taps), sampling the DRAWN panes mid-chain; pass 1 may only miss never-rendered games with a first render in flight, pass 2 must never miss a cache-resident game and must serve re-entries as swaps, not renders. A favourite round-trip on the focused card sits between the passes. Under PVLDS_OPT_NC=nocache the room's cache never serves and the pass-2 census + counters legs fail by name
 var _smoke_compose: bool = false ## --pvlds-smoke-compose: COMPOSE-AHEAD round - boot on the landing fixture, print the render profile (TextureFactory probe split + residency + cache account), rest until the ahead span stands composed, single-step into it (the stepped-into column must arrive dressed), then tap-chain the full shelf at field cadence sampling every entered column's dress-at-arrival and dress latencies, chain back sampling for blank-after-dressed, and judge the landing census + the cache account (no eviction-forced re-renders on a shelf the raised cap covers). Under PVLDS_COMPOSE_NC=noahead the room never composes ahead and the rest/step/chain arrival legs fail by name
 var _smoke_identity: bool = false ## --pvlds-smoke-identity: IDENTITY round - seats each game of the wart's named set (the manifest at PVLDS_IDENTITY_MANIFEST) in the real room and judges it standing there: the recorded shot is the expected one (build-exact or inherited, donor build named), the face on the card is that shot's cache path, and the drawn pane is not black and tracks the source shot's luminance. A full-viewport grab per game lands in PVLDS_GRAB_DIR
+var _smoke_shaderface: bool = false ## --pvlds-smoke-shaderface: FIX162 round - the shader face's permanent invariant leg. Boots on the landing fixture with the GF16 probe on, rests (title-kind renders land, at rest), tap-chains the full shelf both ways at field cadence, then holds the stick (a held NC cruise under PVLDS_OPT_NC=smoothcruise), sampling the travel predicate every frame: no composer render of any kind may START while the drum travels, and no art-kind render may start anywhere in the drive. Closes with the mark census: every PINemHi register x favourite x PuP forced through the room's bind door on one art-dressed card, the shader uniforms + mark label read back each time
+var _sf_phase: int = 0
+var _sf_failures: int = 0
+var _sf_deadline_msec: int = 0
+var _sf_filter_forced: bool = false
+var _sf_settle_frames: int = 0
+var _sf_start_col: int = -1
+var _sf_dir: int = 1
+var _sf_target_col: int = -1
+var _sf_taps: int = 0
+var _sf_stick_held: bool = false
+var _sf_tap_release_msec: int = 0
+var _sf_tap_next_msec: int = 0
+var _sf_travel_frames: int = 0
+var _sf_travel_starts: int = 0
+var _sf_travel_start_notes: Array[String] = []
+var _sf_was_travelling: bool = false
+var _sf_last_panel_count: int = 0
+var _sf_last_art_count: int = 0
+var _sf_base_kinds: Dictionary = {} ## render_kind_* counts at the drive's start (after the rest dress)
+var _sf_base_total: int = 0
+var _sf_base_gate: int = 0
+var _sf_hold_until_msec: int = 0
+var _sf_census_idx: int = -1
 var _id_phase: int = 0
 var _id_manifest: Array = []
 var _id_manifest_loaded: bool = false
@@ -1050,6 +1074,8 @@ func _ready() -> void:
 		_smoke_facecache = true
 	if user_args.has("--pvlds-smoke-compose"):
 		_smoke_compose = true
+	if user_args.has("--pvlds-smoke-shaderface"):
+		_smoke_shaderface = true
 	if user_args.has("--pvlds-smoke-identity"):
 		_smoke_identity = true
 	if user_args.has("--pvlds-smoke-phantom"):
@@ -1375,7 +1401,7 @@ func _ready() -> void:
 		_seeded_dummy = true
 		_seed_dummy_config()
 		configured = true
-	elif (_smoke_launch_game != "" or _smoke_lockout or _smoke_dpadexit or _smoke_nav or _smoke_input or _smoke_letters or _smoke_bootfocus or _smoke_cardback or _smoke_motion or _smoke_swingprobe or _smoke_landing or _smoke_facecache or _smoke_compose or _smoke_identity or _smoke_jumpbench or _smoke_snappybench or _shot_pop_prefix != "" or _shot_strip_prefix != "" or _shot_mimic_prefix != "" or _smoke_setup_panel or _smoke_scanwall or _shot_setup_panel_path != "" or _shot_panelfit_path != "" or _smoke_tournament or _smoke_roomsubmit or _smoke_submitnav or _smoke_return or _smoke_focusfix or _smoke_backstep or _smoke_pinemhi1 or _smoke_loading or _smoke_scoremark or _smoke_pinemhi2 or _smoke_starfield) and not configured:
+	elif (_smoke_launch_game != "" or _smoke_lockout or _smoke_dpadexit or _smoke_nav or _smoke_input or _smoke_letters or _smoke_bootfocus or _smoke_cardback or _smoke_motion or _smoke_swingprobe or _smoke_landing or _smoke_facecache or _smoke_compose or _smoke_shaderface or _smoke_identity or _smoke_jumpbench or _smoke_snappybench or _shot_pop_prefix != "" or _shot_strip_prefix != "" or _shot_mimic_prefix != "" or _smoke_setup_panel or _smoke_scanwall or _shot_setup_panel_path != "" or _shot_panelfit_path != "" or _smoke_tournament or _smoke_roomsubmit or _smoke_submitnav or _smoke_return or _smoke_focusfix or _smoke_backstep or _smoke_pinemhi1 or _smoke_loading or _smoke_scoremark or _smoke_pinemhi2 or _smoke_starfield) and not configured:
 		# The smoke hook prefers a real installed config (its whole
 		# point is integrating against one); seeding is only the
 		# fallback. Seeding over a real config also breaks in exports,
@@ -1741,6 +1767,8 @@ func _process(_delta: float) -> void:
 		_drive_facecache_smoke()
 	if _smoke_compose:
 		_drive_compose_smoke()
+	if _smoke_shaderface:
+		_drive_shaderface_smoke()
 	if _smoke_identity:
 		_drive_identity_smoke()
 	if _smoke_phantom:
@@ -17146,6 +17174,300 @@ func _drive_compose_smoke() -> void:
 			elif Time.get_ticks_msec() > _ca_deadline_msec:
 				_ca_expect(false, "compose: the tour's end never drained clean")
 				_finish_compose_smoke()
+
+
+func _sf_expect(cond: bool, label: String) -> void:
+	if cond:
+		print("  ok - shaderface smoke: ", label)
+	else:
+		_sf_failures += 1
+		printerr("  FAIL - shaderface smoke: ", label)
+
+
+func _finish_shaderface_smoke() -> void:
+	if _sf_failures == 0:
+		print("PVLDS SHADERFACE SMOKE: PASS")
+		get_tree().quit(0)
+	else:
+		printerr("PVLDS SHADERFACE SMOKE: FAIL (%d)" % _sf_failures)
+		get_tree().quit(1)
+
+
+## The GF16 probe's count for one op (render_kind_* notes
+## are count-only); -1 with the probe off.
+func _sf_probe_count(op: String) -> int:
+	if not TextureFactory.probe_enabled:
+		return -1
+	var snap: Dictionary = TextureFactory.probe_snapshot()
+	var row: Array = snap.get(op, [0, 0, 0]) as Array
+	return int(row[0])
+
+
+## FIX162 §5's travel witness, sampled every driver frame
+## through the driven phases: while the drum travels (the
+## gate's own predicate — a swing or a page slide, the NC
+## cruise included, since the roll holds the swing up), a
+## render_kind_* counter moving between two consecutive
+## travelling samples means a composer render STARTED during
+## travel. A render that started at rest and finishes during
+## travel moves only render_total / the gate counter, never
+## a kind counter, so the straddler shape cannot convict.
+func _sf_sample_travel() -> void:
+	var travelling: bool = _room != null and (_room.swing_active() or _room.page_slide_active())
+	var panel: int = _sf_probe_count("render_kind_panel")
+	var art: int = _sf_probe_count("render_kind_art")
+	if travelling:
+		_sf_travel_frames += 1
+		if _sf_was_travelling and (panel != _sf_last_panel_count or art != _sf_last_art_count):
+			_sf_travel_starts += 1
+			if _sf_travel_start_notes.size() < 6:
+				_sf_travel_start_notes.append("panel %d->%d art %d->%d" % [_sf_last_panel_count, panel, _sf_last_art_count, art])
+	_sf_was_travelling = travelling
+	_sf_last_panel_count = panel
+	_sf_last_art_count = art
+
+
+## One tap-chain step at field cadence (320 ms taps, the
+## facecache smoke's shape), shared by both directions.
+## Returns true when the target column is reached.
+func _sf_chain_step() -> bool:
+	var now: int = Time.get_ticks_msec()
+	if _sf_stick_held:
+		if now >= _sf_tap_release_msec:
+			_input_feed_stick_x(0.0)
+			_sf_stick_held = false
+			_sf_tap_next_msec = now + 200
+		return false
+	if now < _sf_tap_next_msec:
+		return false
+	var centre: int = _room._centre_index
+	if centre < 0:
+		return false
+	var col: int = centre / RoomView.PAGE_SIZE
+	if col == _sf_target_col:
+		return true
+	var dir: int = 1 if _sf_target_col > col else -1
+	_input_feed_stick_x(float(dir))
+	_sf_stick_held = true
+	_sf_tap_release_msec = now + 120
+	_sf_taps += 1
+	return false
+
+
+## --pvlds-smoke-shaderface (FIX162 §5): the permanent leg
+## for the shader face. Boots on the landing fixture with
+## the GF16 probe on, rests while the wall dresses (title
+## renders are legal at rest), tap-chains the full shelf
+## both ways at field cadence, holds the stick (under
+## PVLDS_OPT_NC=smoothcruise the room's NC seam rolls
+## continuously — the held cruise), then runs the mark
+## census on one art-dressed card and the final accounting:
+## zero art-kind renders anywhere in the drive, zero render
+## starts during travel, every render accounted by kind.
+func _drive_shaderface_smoke() -> void:
+	match _sf_phase:
+		0:
+			# Boot, force the whole-shelf filter, wait until
+			# every art source has landed, seat at column 2
+			# (the compose driver's own boot, verbatim in shape).
+			if _room == null or not _room.visible or not _room.wall_ready or _scan_active:
+				if _sf_deadline_msec == 0:
+					_sf_deadline_msec = Time.get_ticks_msec() + 360000
+				elif Time.get_ticks_msec() > _sf_deadline_msec:
+					_sf_expect(false, "shaderface: the room never came up (scan never settled)")
+					_finish_shaderface_smoke()
+				return
+			if not _sf_filter_forced:
+				_sf_filter_forced = true
+				_room._handle_rail("filter:all")
+				return
+			Input.warp_mouse(Vector2(512.0, 764.0))
+			var shots_in: bool = true
+			if _scanner != null:
+				for g: GameEntry in _scanner.games:
+					if g.shot_url != "" and not ArtProvider.shot_is_cached(g.shot_url):
+						shots_in = false
+			var warm_in: bool = _art_warmer == null or _art_warmer.is_idle()
+			if not (warm_in and shots_in):
+				if Time.get_ticks_msec() > _sf_deadline_msec:
+					_sf_expect(false, "shaderface: the art sources never all landed (warmer idle %s, shots in %s)" % [str(warm_in), str(shots_in)])
+					_finish_shaderface_smoke()
+				return
+			if _room._columns < 40:
+				_sf_expect(false, "shaderface: the fixture shelf holds %d columns (a full-shelf chain needs at least 40)" % _room._columns)
+				_finish_shaderface_smoke()
+				return
+			var mid_sf: int = _room._panels.size() / 2
+			var mid_row_sf: int = _room._grid_coord(mid_sf).y
+			var start_idx_sf: int = mid_sf
+			for i: int in range(_room._panels.size()):
+				if _room._grid_coord(i).x == 2 and _room._grid_coord(i).y == mid_row_sf:
+					start_idx_sf = i
+					break
+			_room._set_centre(start_idx_sf, true)
+			_room._set_focused(_room._panels[start_idx_sf])
+			if not _room._window_fill_busy and not _room.page_slide_active() and _room.art_pipeline_idle():
+				_sf_settle_frames += 1
+			else:
+				_sf_settle_frames = 0
+			if _sf_settle_frames >= 5:
+				_sf_start_col = _room._grid_coord(_room.centre_index()).x
+				_sf_settle_frames = 0
+				_sf_deadline_msec = Time.get_ticks_msec() + 240000
+				_sf_phase = 1
+				print("shaderface smoke: shelf up (%d columns), resting for the dress" % _room._columns)
+		1:
+			# Rest until the pipe and the ahead-span are quiet
+			# — the dress this drive starts from.
+			if not TextureFactory.probe_enabled:
+				_sf_expect(false, "the GF16 probe is off — the runner must set PVLDS_GF16_PROBE=1")
+				_finish_shaderface_smoke()
+				return
+			if _room.art_pipeline_idle() and _room.compose_ahead_idle():
+				_sf_settle_frames += 1
+			else:
+				_sf_settle_frames = 0
+			if _sf_settle_frames < 10:
+				if Time.get_ticks_msec() > _sf_deadline_msec:
+					_sf_expect(false, "the wall never dressed at rest (settle %d)" % _sf_settle_frames)
+					_finish_shaderface_smoke()
+				return
+			_sf_base_kinds.clear()
+			var snap: Dictionary = TextureFactory.probe_snapshot()
+			for op: String in snap.keys():
+				if op.begins_with("render_kind_"):
+					_sf_base_kinds[op] = int((snap[op] as Array)[0])
+			_sf_base_total = _sf_probe_count("render_total")
+			_sf_base_gate = _sf_probe_count("render_gate_get_image")
+			_sf_last_panel_count = _sf_probe_count("render_kind_panel")
+			_sf_last_art_count = _sf_probe_count("render_kind_art")
+			print("shaderface smoke: rest dress settled; kinds at drive start: %s" % [str(_sf_base_kinds)])
+			_sf_target_col = maxi(0, _room._columns - 13)
+			_sf_dir = 1
+			_sf_phase = 2
+			_sf_deadline_msec = Time.get_ticks_msec() + 600000
+		2, 3:
+			# The tap chains, out then back, sampling the
+			# travel witness every frame.
+			_sf_sample_travel()
+			if Time.get_ticks_msec() > _sf_deadline_msec:
+				_sf_expect(false, "the tap chain ran out of time (phase %d, taps %d)" % [_sf_phase, _sf_taps])
+				_finish_shaderface_smoke()
+				return
+			if _sf_chain_step():
+				if _sf_phase == 2:
+					_sf_target_col = _sf_start_col
+					_sf_phase = 3
+					_sf_tap_next_msec = Time.get_ticks_msec() + 600
+				else:
+					print("shaderface smoke: chains done (%d taps, %d travelling frames sampled, %d travel starts)" % [_sf_taps, _sf_travel_frames, _sf_travel_starts])
+					_sf_phase = 4
+					_sf_deadline_msec = Time.get_ticks_msec() + 60000
+		4:
+			# The held drive: stick pinned for six seconds —
+			# chained steps stepped, a continuous roll under
+			# the smoothcruise NC. Witness sampled throughout.
+			if _sf_hold_until_msec == 0:
+				_input_feed_stick_x(1.0)
+				_sf_stick_held = true
+				_sf_hold_until_msec = Time.get_ticks_msec() + 6000
+				print("shaderface smoke: holding the stick for the held drive")
+				return
+			_sf_sample_travel()
+			if Time.get_ticks_msec() < _sf_hold_until_msec:
+				if Time.get_ticks_msec() > _sf_deadline_msec:
+					_sf_expect(false, "the held drive ran out of time")
+					_finish_shaderface_smoke()
+				return
+			_input_feed_stick_x(0.0)
+			_sf_stick_held = false
+			_sf_phase = 5
+			_sf_settle_frames = 0
+			_sf_deadline_msec = Time.get_ticks_msec() + 120000
+		5:
+			# Settle, then the census + accounting.
+			_sf_sample_travel()
+			if not _room.swing_active() and not _room.page_slide_active() and _room.art_pipeline_idle():
+				_sf_settle_frames += 1
+			else:
+				_sf_settle_frames = 0
+			if _sf_settle_frames < 10:
+				if Time.get_ticks_msec() > _sf_deadline_msec:
+					_sf_expect(false, "the wall never settled after the held drive")
+					_finish_shaderface_smoke()
+				return
+			# The accounting legs.
+			var final_kinds: Dictionary = {}
+			var snap2: Dictionary = TextureFactory.probe_snapshot()
+			for op: String in snap2.keys():
+				if op.begins_with("render_kind_"):
+					final_kinds[op] = int((snap2[op] as Array)[0])
+			var art_delta: int = int(final_kinds.get("render_kind_art", 0)) - int(_sf_base_kinds.get("render_kind_art", 0))
+			var kinds_delta: int = 0
+			for op: String in final_kinds.keys():
+				kinds_delta += int(final_kinds[op]) - int(_sf_base_kinds.get(op, 0))
+			var total_delta: int = _sf_probe_count("render_total") - _sf_base_total
+			print("shaderface smoke: drive account — kinds %s -> %s, render_total delta %d, gate reads delta %d" % [str(_sf_base_kinds), str(final_kinds), total_delta, _sf_probe_count("render_gate_get_image") - _sf_base_gate])
+			_sf_expect(art_delta == 0, "zero art-kind composer renders across the whole drive (delta %d)" % art_delta)
+			_sf_expect(_sf_travel_starts == 0, "no composer render started while the drum travelled (%d starts over %d travelling frames; %s)" % [_sf_travel_starts, _sf_travel_frames, str(_sf_travel_start_notes)])
+			_sf_expect(total_delta == kinds_delta, "every render in the drive is accounted by kind (total delta %d, kinds delta %d)" % [total_delta, kinds_delta])
+			# The mark census: one art-dressed card, every
+			# register forced through the bind door.
+			var fs: Array = _room.face_state()
+			_sf_census_idx = -1
+			for i: int in range(fs.size()):
+				var row: Dictionary = fs[i] as Dictionary
+				if bool(row.get("from_art", false)) and str(row.get("face", "")) == "real":
+					_sf_census_idx = i
+					break
+			if _sf_census_idx < 0:
+				_sf_expect(false, "no art-dressed card stands for the mark census")
+				_finish_shaderface_smoke()
+				return
+			_room._set_centre(_sf_census_idx, true)
+			_room._set_focused(_room._panels[_sf_census_idx])
+			_sf_phase = 6
+			_sf_settle_frames = 0
+			_sf_deadline_msec = Time.get_ticks_msec() + 60000
+		6:
+			if _room.art_pipeline_idle():
+				_sf_settle_frames += 1
+			else:
+				_sf_settle_frames = 0
+			if _sf_settle_frames < 5:
+				if Time.get_ticks_msec() > _sf_deadline_msec:
+					_sf_expect(false, "the census seat never settled")
+					_finish_shaderface_smoke()
+				return
+			var g: GameEntry = _room._visible_games[_sf_census_idx] as GameEntry
+			var band: Color = RoomSpecs.manufacturer_color(g.manufacturer)
+			var combos: int = 0
+			var combos_ok: int = 0
+			for mark: int in range(4):
+				for fav: bool in [false, true]:
+					for pup: bool in [false, true]:
+						_room.debug_apply_face_state(_sf_census_idx, fav, pup, mark)
+						var s: Dictionary = _room.face_uniform_snapshot(_sf_census_idx)
+						var want_mask: int = (1 if fav else 0) | (2 if pup else 0)
+						var want_disc: bool = RoomSpecs.markword_nc == "hash1" and mark == RoomSpecs.PINEMHI_MARK_SOLID
+						var want_col: Color = RoomSpecs.pinemhi_struck_color(band) if mark == RoomSpecs.PINEMHI_MARK_STRUCK else band
+						var want_label: bool = mark != RoomSpecs.PINEMHI_MARK_NONE
+						var want_text: String = "#1" if want_disc else "PINemHi"
+						combos += 1
+						if int(s.get("badge_mask", -1)) == want_mask and int(s.get("mark_state", -1)) == mark \
+								and bool(s.get("mark_disc", false)) == want_disc \
+								and (s.get("mark_color", Color.BLACK) as Color) == want_col \
+								and bool(s.get("mark_label_visible", false)) == want_label \
+								and (not want_label or str(s.get("mark_label_text", "")) == want_text):
+							combos_ok += 1
+						else:
+							printerr("  FAIL - shaderface smoke: census combo mark %d fav %s pup %s -> %s" % [mark, str(fav), str(pup), str(s)])
+			_sf_expect(combos_ok == combos, "the mark census: all %d register x favourite x PuP combos read back true (%d ok)" % [combos, combos_ok])
+			var seat_snap: Dictionary = _room.face_uniform_snapshot(_sf_census_idx)
+			_sf_expect(is_equal_approx(float(seat_snap.get("dressed", 0.0)), 1.0), "the census card stands dressed (face bound in the shader)")
+			# Restore the card's live state through the same door.
+			_room._apply_card_face_state(_sf_census_idx, g)
+			_finish_shaderface_smoke()
 
 
 func _drive_facecache_smoke() -> void:

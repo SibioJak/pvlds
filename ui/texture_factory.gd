@@ -168,6 +168,13 @@ func render_texture(spec: Dictionary, px_size: Vector2i) -> Texture2D:
 	# one frame later to re-check - so renders land in call
 	# order and no capture ever sees another call's spec.
 	var probe_t0: int = Time.get_ticks_usec() if probe_enabled else 0
+	if probe_enabled:
+		# FIX162: per-kind attribution (count only — the timing
+		# rows below carry the cost). The shaderface harness leg
+		# reads render_kind_art / render_kind_panel to prove no
+		# art-kind render happens on the wall any more and that
+		# title-kind renders start only at rest.
+		probe_note("render_kind_" + str(spec.get("kind", "")), 0)
 	while _render_in_flight:
 		await get_tree().process_frame
 	if probe_enabled:
@@ -743,6 +750,13 @@ static func prepare_face_image(img: Image, face_px: Vector2i) -> Image:
 		work = work.get_region(Rect2i(0, y0, work.get_width(), crop_h))
 	if work.get_size() != face_px:
 		work.resize(face_px.x, face_px.y, Image.INTERPOLATE_LANCZOS)
+	# FIX162: the prepared image becomes the card material's own
+	# texture (no composed capture follows it any more), so it
+	# carries its own mip chain — generated HERE, the one place
+	# mips are made, on the worker that prepared the image. A
+	# failure (an exotic source format) leaves the image mipless
+	# and the upload still stands, exactly as before this round.
+	work.generate_mipmaps()
 	return work
 
 

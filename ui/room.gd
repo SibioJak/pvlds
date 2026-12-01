@@ -734,6 +734,11 @@ var _ca_raced: int = 0 ## COMPOSE-AHEAD account: ahead renders discarded because
 var _art_pipe_in_stage: bool = false ## the pipeline is inside _fill_one_face_sync: its decode branch reads staged results instead of paying a synchronous decode
 var _art_decode_pending: Dictionary = {} ## art path -> true while a background decode is queued for or in flight on the decode pump
 var _art_decoded_ready: Dictionary = {} ## art path -> Image: a finished background decode awaiting texture creation on the pipeline's own frames
+var _art_face_ready: Dictionary = {} ## FIX162: art path -> Image: the pump's FACE-prepared image (prepare_face_image: cover-crop + resize to _panel_face_px + mipmaps), awaiting upload on the main thread — the shader face's raw material, beside _art_decoded_ready's full decode
+var _art_face_tex_by_path: Dictionary = {} ## FIX162: art path -> Texture2D: the uploaded prepared face texture for a path, shared by every consumer of that path (the fill's badge-variant keys, the rest bind, compose-ahead, the power-on) so one art path costs one GPU texture
+var _art_face_tex_order: Array[String] = [] ## FIX162: FIFO order for _art_face_tex_by_path's cap (a working cache, not the residency budget — the face cache's own LRU remains the budget; textures the face cache also holds stay alive by its reference)
+const ART_FACE_TEX_CACHE_MAX: int = 160 ## FIX162: _art_face_tex_by_path's cap (power subjects + badge variants + rest binds are the working set; a miss re-prepares from the decode cache)
+var _fill_deferred_styled: bool = false ## FIX162: the running _fill_one_face_sync deferred a title-kind render because the drum is travelling (the idle gate, §4.6) — read by nobody's accounting; the settle guarantee owns the retry
 var _art_decoded_failed: Dictionary = {} ## art path -> true: a background decode finished and produced no image (the staged face falls through to its styled card, exactly as a synchronous load failure did)
 var _art_decode_mutex: Mutex = Mutex.new() ## guards the decode dictionaries and the pump's queue against the worker thread
 var _art_decode_queue: Array[String] = [] ## art paths awaiting the decode pump (mutex-guarded)
@@ -759,7 +764,9 @@ var _art_apply_branch: String = "" ## the branch the running _fill_one_face_sync
 var _art_apply_load_ms: float = 0.0 ## the running fill's art-load cost (same wrap)
 var _art_apply_render_ms: float = 0.0 ## the running fill's face-render cost (same wrap)
 var _face_path_memo: Dictionary = {} ## game_id -> art path, for the pipeline's per-centre-change filter ONLY: _face_path_for probes the filesystem per game, and asking it for all 63 window faces on every column crossing put a measurable burst on the crossing frame (healthy-box runs: 1-2 spikes of 50-90 ms per column with all art work parked). The memo is rewritten by every fill from its own fresh probe, erased on shot refresh, and cleared on rebuild. GRADFIX17 (item 1): a fill is NOT the only corrector any more - the heal and the settle audit probe fresh and rewrite the memo from that probe whenever their fresh key disagrees with the stamp, because a memo written while a face's art was still cold otherwise vetoed every later pass for that face (the filter judged it standing; the fill that would have corrected the memo was the very thing being filtered out).
-var _power_subject_inflight: Dictionary = {} ## game_id -> true while its power-on subject renders
+var _power_subject_inflight: Dictionary = {} ## game_id -> true while its power-on subject prepares (FIX162: a decode-pump warming, not a render)
+var _warmup_quad: ClickableQuad = null ## FIX162 (§4.7): the boot warm-up card — one shader-faced card drawn behind the loading screen from setup() so the card shader compiles before the wall, freed by _process once the wall is ready
+var _warmup_frames: int = 0 ## FIX162: frames the warm-up card has stood (its drawn-witness before the free)
 var _power_prefetch_asked: Dictionary = {} ## game_id -> true once the warmer has been asked for its cold backglass (GRADFIX6)
 var _face_heal_retries: Dictionary = {} ## GRADFIX6 item 2: "game_id|art_file" -> art-render retries already spent by the panel heal
 var _face_heal_msec: int = 0 ## GRADFIX6 item 2: the panel heal's throttle stamp (one sweep per BOARD_TEX_RETRY_MS)
@@ -1458,8 +1465,17 @@ var _plates_pending: bool = false ## a rebuild stood new cards: their nameplates
 var _panel_face_key: Dictionary = {} ## game_id -> the face key its standing texture was filled for ("" = never filled). FIX141: this stamps the game's face CONTENT; each pool entry's own "face_key" stamps that PANEL's wearing of it (see _panel_face_bound_key) - the standing tests require both.
 var _panel_window_lo: int = -1 ## the drawn window's first COLUMN (visibility + face fill range), -1 = none yet
 var _panel_window_hi: int = -1 ## the drawn window's last COLUMN
-var _power_subject_cache: Dictionary = {} ## game_id -> [backglass path, fav, Texture2D]: rendered power-on subjects (the backglass face, rendered once per game per library PER FAVOURITE STATE - GRADFIX12 item 2: the subject is a rendered face, so it carries the favourite badge its render was made under; a cache that ignored the flag served the pre-toggle subject over the new face and the star died under the settled overlay)
-var _power_on_cache: Dictionary = {} ## game_id -> [pair On path, fav, Texture2D]: the pair crossfade's On half rendered AS A FACE (GRADFIX12 item 2 - it used to ride the overlay as the raw art texture, which no badge can ever be composed on, so a favourited pair card's settled overlay was badgeless by construction)
+## FIX162: the rendered-subject caches that used to stand here
+## (_power_subject_cache / _power_on_cache, with their
+## per-favourite-state keys and _power_fav_key) are DELETED.
+## The power-on's subjects are now the prepared art textures
+## themselves (the backglass / the pair On half, via
+## _prepared_face_texture's by-path cache), and the badges the
+## GRADFIX12 law protects ride the overlay as shader uniforms
+## read live at build time — a favourite toggle can never make
+## a cached subject stale, because no subject carries a badge
+## any more. Every former reader is censused in
+## ~/workspace/pvlds-fix162/STATUS.md.
 var _power_on_inflight: Dictionary = {} ## game_id -> true while its rendered pair On face renders
 var _focusables: Array[ClickableQuad] = []
 var _focused: ClickableQuad = null
@@ -1517,6 +1533,18 @@ func setup(factory: TextureFactory, scanner: LibraryScanner, store: StateStore, 
 	_xr_enabled = xr_enabled
 	ClickableQuad.texture_assign_probe = _nb_on_texture_assign ## NEVERBLANK instrument (see _nb_on_texture_assign)
 	_build_environment()
+	# FIX162 (§4.7): the boot warm-up card — one shader-faced
+	# card standing in the room behind the loading screen, so
+	# the Compatibility shader compiles at boot, not on the
+	# first card the player sees. _process frees it once the
+	# wall is ready.
+	_warmup_quad = ClickableQuad.new()
+	var warmup_tex: Texture2D = TextureFactory.make_solid(Color(0.07, 0.07, 0.11))
+	_warmup_quad.setup("warmup", "", warmup_tex, CARD_SIZE)
+	_warmup_quad.use_card_face_shader(warmup_tex)
+	_warmup_quad.position = Vector3(0.0, 1.3, -2.2)
+	add_child(_warmup_quad)
+	ClickableQuad.face_point(_warmup_quad, EYE)
 	_build_rigs()
 	_detail = DetailView.new()
 	_detail.setup(factory, store)
@@ -1618,8 +1646,8 @@ func refresh_library() -> void:
 	# a rescan): they die with the library that minted them.
 	_face_tex_cache.clear()
 	_face_cache_order.clear()
-	_power_subject_cache.clear()
-	_power_on_cache.clear()
+	_art_face_tex_by_path.clear() ## FIX162: the prepared-texture working cache dies with the library too (its textures may be bound on the pooled panels the next line frees)
+	_art_face_tex_order.clear()
 	_free_panel_pool()
 	_recompute_visible()
 	_page = 0
@@ -4178,6 +4206,30 @@ func _make_card_quad(parent: Node, size: Vector2, pos: Vector3, mat: Material) -
 ## A card's title label (the prototype's _make_label settings):
 ## white, centre-wrapped inside the nameplate's column, with
 ## the dark outline the busy art behind it demands.
+## FIX162: a card's PINemHi mark word — a Label3D riding the
+## flip pivot over the shader-drawn mark badge (the word itself
+## is text, the nameplate's discipline: §4.2). Seated from
+## ClickableQuad.MARK_RECT (its position/width are re-derived
+## by _sync_mark_label whenever the register changes, including
+## the MARKWORD disc seat); starts hidden — _sync_mark_label
+## is its only visibility writer.
+func _make_mark_label(parent: Node) -> Label3D:
+	var l: Label3D = Label3D.new()
+	l.text = "PINemHi"
+	l.pixel_size = CARD_SIZE.x / float(CARD_FACE_PX.x)
+	l.font_size = 30
+	l.width = ClickableQuad.MARK_RECT.z * float(CARD_FACE_PX.x)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	l.modulate = Color(0.98, 0.98, 1.0)
+	l.position = Vector3(
+		(ClickableQuad.MARK_RECT.x + ClickableQuad.MARK_RECT.z * 0.5 - 0.5) * CARD_SIZE.x,
+		(0.5 - (ClickableQuad.MARK_RECT.y + ClickableQuad.MARK_RECT.w * 0.5)) * CARD_SIZE.y, 0.006)
+	l.visible = false
+	parent.add_child(l)
+	return l
+
+
 func _make_card_label(parent: Node, text: String) -> Label3D:
 	var l: Label3D = Label3D.new()
 	l.text = text
@@ -4240,6 +4292,13 @@ func _make_card_nodes(game: GameEntry, mode: String) -> Dictionary:
 	# frame quad (a hair larger, behind) covers its edge.
 	if mode == "card":
 		q.set_frame_size(CARD_FRAME_SIZE)
+		# FIX162: a wall card's face is a SHADER face from
+		# birth (the prepared art as the material's own
+		# texture; badges composited in the fragment shader).
+		# It starts undressed on the placeholder — the
+		# never-blank progression (placeholder, backglass
+		# rest, dressed) runs through the fill's bind doors.
+		q.use_card_face_shader(_placeholder_tex)
 	var nodes: Dictionary = {"root": q, "mode": mode, "game_id": game.game_id}
 	# FIX141: the face key THIS panel's quad was last bound
 	# under ("" = never). _panel_face_key stamps the game's
@@ -4291,6 +4350,9 @@ func _make_card_nodes(game: GameEntry, mode: String) -> Dictionary:
 		# grows it to the title block's measured height once the
 		# label is in the tree and its AABB is real.
 		nodes["plate"] = _make_card_quad(pivot, LABEL_STRIP_SIZE, Vector3(0.0, LABEL_STRIP_Y, 0.005), _plate_mat())
+		# FIX162: the PINemHi mark's word, riding over the
+		# shader's mark badge (see _make_mark_label).
+		nodes["mark_label"] = _make_mark_label(pivot)
 		# The back assembly: a holder turned PI inside the
 		# pivot, so the pivot's own half-turn brings it square
 		# to the player. Its local frame is the front's mirror:
@@ -6386,6 +6448,11 @@ func _nb_apply_swap(idx: int, fkey: String, hit: Array) -> void:
 		_restore_power("face_arrived")
 	_panel_art_aspect[idx] = aspect
 	_rederive_card_plate(idx, game)
+	# FIX162: a cache-hit bind dresses the shader exactly as
+	# a fresh fill does (badges + mark + rest) — the swap is
+	# a uniform/texture bind, legal during travel.
+	_bind_card_rest(idx, game, quad)
+	_apply_card_face_state(idx, game)
 	if _panel_pop[idx] > 0.0:
 		_panel_pop_applied[idx] = -1.0
 		_pop_awake = true
@@ -7027,14 +7094,198 @@ func _art_decode_pump() -> void:
 		_art_event("decode_start", {"path": path, "thread": OS.get_thread_caller_id(), "wall_ms": Time.get_ticks_msec()})
 		var tel_t0: int = Time.get_ticks_usec()
 		var img: Image = TextureFactory.decode_art_image(path)
+		# FIX162: the face preparation rides the same worker —
+		# cover-crop + resize to the face's pixel size + mips
+		# (TextureFactory.prepare_face_image), so the main
+		# thread's remaining work per art face is one texture
+		# upload. _panel_face_px is a plain value set at wall
+		# reset, before any pump runs; reading it here is safe.
+		var face_img: Image = null
+		if img != null:
+			face_img = TextureFactory.prepare_face_image(img, _panel_face_px)
 		_art_event("decode_end", {"path": path, "thread": OS.get_thread_caller_id(), "wall_ms": Time.get_ticks_msec(), "cost_ms": float(Time.get_ticks_usec() - tel_t0) / 1000.0, "ok": img != null})
 		_art_decode_mutex.lock()
 		_art_decode_pending.erase(path)
 		if img != null:
 			_art_decoded_ready[path] = img
+			if face_img != null:
+				_art_face_ready[path] = face_img
 		else:
 			_art_decoded_failed[path] = true
 		_art_decode_mutex.unlock()
+
+
+## FIX162: the prepared face texture for one art path — the
+## shader face's raw material, uploaded ONCE per path and
+## shared by every consumer (the fill under any badge-variant
+## key, the rest bind, compose-ahead, the power-on). Tiers:
+## the by-path cache; the pump's face-prepared image (one
+## upload); a caller-supplied source texture's image, prepared
+## here on the main thread; the decode cache's texture,
+## prepared the same way. Null when the path's art has not
+## decoded anywhere yet — callers dispatch the pump and retry
+## on its landing, exactly as the staged fill always has.
+## Main thread only (texture creation).
+func _prepared_face_texture(path: String, src_tex: Texture2D = null) -> Texture2D:
+	if path == "":
+		return null
+	var hit: Texture2D = _art_face_tex_by_path.get(path, null) as Texture2D
+	if hit != null:
+		return hit
+	var tex: Texture2D = null
+	_art_decode_mutex.lock()
+	var fimg: Image = _art_face_ready.get(path, null) as Image
+	if fimg != null:
+		_art_face_ready.erase(path)
+	_art_decode_mutex.unlock()
+	if fimg != null:
+		tex = TextureFactory.art_texture_from_image(fimg)
+	if tex == null:
+		var src_img: Image = null
+		if src_tex != null and src_tex is ImageTexture:
+			src_img = (src_tex as ImageTexture).get_image()
+		elif TextureFactory.art_decode_is_cached(path):
+			var dt: Texture2D = TextureFactory.load_art_texture(path)
+			if dt != null and dt is ImageTexture:
+				src_img = (dt as ImageTexture).get_image()
+		if src_img != null and not src_img.is_empty():
+			var pimg: Image = TextureFactory.prepare_face_image(src_img, _panel_face_px)
+			if pimg != null:
+				tex = TextureFactory.art_texture_from_image(pimg)
+	if tex != null and tex.get_width() == _panel_face_px.x and tex.get_height() == _panel_face_px.y:
+		_art_face_tex_by_path[path] = tex
+		_art_face_tex_order.erase(path)
+		_art_face_tex_order.push_back(path)
+		while _art_face_tex_order.size() > ART_FACE_TEX_CACHE_MAX:
+			_art_face_tex_by_path.erase(_art_face_tex_order.pop_front())
+		return tex
+	return null
+
+
+## FIX162: one card's shader face state from the live truths
+## (the same values the face key encodes): the favourite flag,
+## the PuP flag, the PINemHi mark register, and the register's
+## RESOLVED colour — RoomSpecs owns the palette rules (the band
+## colour; pinemhi_struck_color for the struck register), the
+## shader only draws. mark_disc carries the MARKWORD NC's
+## medallion (hash1 + SOLID), mirroring CardFace's own seam.
+func _card_face_state(game: GameEntry, fav: bool, pup: bool, mark: int) -> Dictionary:
+	var band: Color = RoomSpecs.manufacturer_color(game.manufacturer)
+	var col: Color = band
+	if mark == RoomSpecs.PINEMHI_MARK_STRUCK:
+		col = RoomSpecs.pinemhi_struck_color(band)
+	return {
+		"fav": fav, "pup": pup, "mark": mark, "mark_color": col,
+		"mark_disc": RoomSpecs.markword_nc == "hash1" and mark == RoomSpecs.PINEMHI_MARK_SOLID,
+	}
+
+
+## FIX162: apply the standing face state to one panel's shader
+## (badges + mark uniforms) and sync its mark word label. Called
+## from every bind door's tail (the fill, the enqueue swap) once
+## the panel's art aspect stands, so the label's law can read it.
+func _apply_card_face_state(idx: int, game: GameEntry) -> void:
+	if idx < 0 or idx >= _panels.size():
+		return
+	var quad: ClickableQuad = _panels[idx]
+	if quad == null or not quad.is_shader_faced():
+		return
+	var fav: bool = _store != null and _store.is_favorite(game.game_id)
+	quad.apply_face_state(_card_face_state(game, fav, game.is_pup_tagged(), _pinemhi_mark(game)))
+	_sync_mark_label(idx, game)
+
+
+## FIX162: whether one card's PINemHi mark word label stands:
+## the wordmark badge is an ART-face citizen (CardFace draws it
+## on art faces only — a title face carries the mark as a chip
+## in its composed texture instead), so the label stands
+## exactly when the panel is dressed from art, a mark register
+## is live, and the card's front is the showing side.
+func _mark_label_should_show(idx: int) -> bool:
+	if idx < 0 or idx >= _visible_games.size() or idx >= _panels.size():
+		return false
+	if idx == _flip_idx and _flip_t >= 0.5:
+		return false
+	var quad: ClickableQuad = _panels[idx]
+	if quad == null or not quad.face_is_dressed():
+		return false
+	if idx >= _panel_art_aspect.size() or _panel_art_aspect[idx] <= 0.0:
+		return false
+	return _pinemhi_mark(_visible_games[idx]) != RoomSpecs.PINEMHI_MARK_NONE
+
+
+## FIX162: sync one card's mark word Label3D with its standing
+## mark (text, register colour, seat). mark_override serves the
+## harness census, which forces registers through the bind
+## door and reads the label back.
+func _sync_mark_label(idx: int, game: GameEntry, mark_override: int = -1) -> void:
+	var nodes: Dictionary = pool_nodes(game.game_id, "card", pool_seat_for_idx(idx))
+	if nodes.is_empty():
+		return
+	var ml: Label3D = nodes.get("mark_label") as Label3D
+	if ml == null:
+		return
+	var mark: int = _pinemhi_mark(game) if mark_override < 0 else mark_override
+	var show: bool = _mark_label_should_show(idx) if mark_override < 0 else (
+		mark != RoomSpecs.PINEMHI_MARK_NONE and idx < _panel_art_aspect.size()
+		and _panel_art_aspect[idx] > 0.0 and _panels[idx] != null
+		and _panels[idx].face_is_dressed() and not (idx == _flip_idx and _flip_t >= 0.5))
+	ml.visible = show
+	if not show:
+		return
+	var disc: bool = RoomSpecs.markword_nc == "hash1" and mark == RoomSpecs.PINEMHI_MARK_SOLID
+	ml.text = "#1" if disc else "PINemHi"
+	ml.font_size = 25 if disc else 30
+	ml.modulate = Color(0.70, 0.70, 0.74) if mark == RoomSpecs.PINEMHI_MARK_STRUCK else Color(0.98, 0.98, 1.0)
+	var rect: Vector4 = ClickableQuad.MARK_DISC_RECT if disc else ClickableQuad.MARK_RECT
+	ml.position = Vector3(
+		(rect.x + rect.z * 0.5 - 0.5) * CARD_SIZE.x,
+		(0.5 - (rect.y + rect.w * 0.5)) * CARD_SIZE.y, 0.006)
+	ml.width = rect.z * float(CARD_FACE_PX.x)
+
+
+## FIX162: bind one card's rest texture (its backglass, §4.4's
+## placeholder -> backglass -> dressed progression) when the
+## prepared texture is available; a cold backglass dispatches
+## the decode pump and binds on a later fill — the rest is an
+## undressed state's dress, never a wait.
+func _bind_card_rest(idx: int, game: GameEntry, quad: ClickableQuad) -> void:
+	if quad == null or not quad.is_shader_faced():
+		return
+	var bg_path: String = game.backglass_face_path_ready()
+	if bg_path == "":
+		return
+	var tex: Texture2D = _prepared_face_texture(bg_path)
+	if tex != null:
+		quad.bind_rest(tex)
+	else:
+		_art_pipe_dispatch_one(bg_path)
+
+
+## FIX162 harness census: one panel's standing face uniforms
+## (the ClickableQuad snapshot, merged with its mark label's
+## standing state) — the shaderface smoke's function check.
+func face_uniform_snapshot(idx: int) -> Dictionary:
+	if idx < 0 or idx >= _panels.size() or idx >= _visible_games.size():
+		return {}
+	var snap: Dictionary = _panels[idx].face_uniform_snapshot()
+	var nodes: Dictionary = pool_nodes(_visible_games[idx].game_id, "card", pool_seat_for_idx(idx))
+	var ml: Label3D = nodes.get("mark_label") as Label3D if not nodes.is_empty() else null
+	snap["mark_label_visible"] = ml != null and ml.visible
+	snap["mark_label_text"] = ml.text if ml != null else ""
+	return snap
+
+
+## FIX162 harness census: force one panel's face state through
+## the production bind door (the same _card_face_state the fill
+## applies, with forced register values), so the census can
+## stand every mark register on one card and read it back.
+func debug_apply_face_state(idx: int, fav: bool, pup: bool, mark: int) -> void:
+	if idx < 0 or idx >= _panels.size() or idx >= _visible_games.size():
+		return
+	var game: GameEntry = _visible_games[idx]
+	_panels[idx].apply_face_state(_card_face_state(game, fav, pup, mark))
+	_sync_mark_label(idx, game, mark)
 
 
 ## The staged pipeline pass: a deferred coroutine (started
@@ -7363,18 +7614,27 @@ func _compose_ahead_one(idx: int, gen: int, centre_col0: int) -> int:
 			return 0
 		art_aspect = float(art_tex.get_width()) / float(art_tex.get_height())
 		var tel_render_t0: int = Time.get_ticks_usec()
-		tex = await _factory.render_texture(RoomSpecs.art_spec(game, art_tex, _store, false, _pinemhi_mark(game)), _panel_face_px)
+		# FIX162: no render — the ahead product is the prepared
+		# art texture itself, put under the key exactly as the
+		# composed face was. The reality gate's new shape: a
+		# failed preparation puts nothing (never a styled
+		# fallback under the art key — that species is the
+		# phantom's).
+		tex = _prepared_face_texture(art_file, art_tex)
 		render_ms = float(Time.get_ticks_usec() - tel_render_t0) / 1000.0
 		if gen != _gen:
-			return 1 # a render was spent; its result belongs to a dead generation
+			return 1 # work was spent; its result belongs to a dead generation
 		if tex == null or not _tex_is_real(tex):
-			# The WART reality gate, the ahead shape: a failed
-			# capture puts nothing (never a styled fallback
-			# under the art key - that species is the phantom's).
 			_ca_gate_dropped += 1
 			return 1
 	else:
 		branch = "styled"
+		# FIX162 (§4.6): title composition is idle-gated like
+		# the fill's — while the drum travels the ahead pass
+		# spends nothing on a title face; the next kick at
+		# rest retries the span.
+		if _swing_active or page_slide_active():
+			return 0
 		var tel_styled_t0: int = Time.get_ticks_usec()
 		tex = await _factory.render_texture(RoomSpecs.panel_spec(game, _store, _pinemhi_mark(game)), _panel_face_px)
 		render_ms = float(Time.get_ticks_usec() - tel_styled_t0) / 1000.0
@@ -7627,30 +7887,40 @@ func _fill_one_face_sync(idx: int, gen: int) -> void:
 			_art_apply_load_ms = float(Time.get_ticks_usec() - tel_load_t0) / 1000.0 ## GRADFIX17 telemetry
 			if art_tex != null:
 				art_aspect = float(art_tex.get_width()) / float(art_tex.get_height())
-				var tel_render_t0: int = Time.get_ticks_usec() ## GRADFIX17 telemetry
-				tex = await _factory.render_texture(RoomSpecs.art_spec(game, art_tex, _store, false, _pinemhi_mark(game)), _panel_face_px)
-				_art_apply_render_ms = float(Time.get_ticks_usec() - tel_render_t0) / 1000.0 ## GRADFIX17 telemetry
-				from_art = tex != null
-				if from_art and _blackface_nc(game):
-					# NC (PVLDS_GRADFIX6_NC=blackface, target in
-					# PVLDS_GF6_NC_TARGET): the pre-GRADFIX6
-					# bookkeeping restored for one named game -
-					# the failed capture's dark solid accepted
-					# as its face, cached and stamped below, so
-					# the sweep smoke's dwell leg fails by name.
-					tex = TextureFactory.make_solid(Color(0.08, 0.08, 0.12))
-				elif from_art and not _tex_is_real(tex):
-					# GRADFIX6 item 2 (the convicted blank-face
-					# mechanism): a failed factory capture comes
-					# back as a dark fallback solid, and the old
-					# code cached and key-stamped it as the
-					# card's art face - black forever. It is not
-					# a face: never cache it, never stamp it.
-					# Fall through to the styled title card; the
-					# panel heal re-tries the art render.
-					tex = null
-					from_art = false
+				# FIX162: NO RENDER on the art path — the face
+				# is the prepared art texture itself, bound
+				# through the card's shader at the tail (the
+				# badges are uniforms, applied there). The
+				# WART reality gate's new shape: a preparation
+				# that yields no texture puts nothing and
+				# falls through to the styled card, and the
+				# heal retries — a failed capture's dark solid
+				# can no longer be cached as a face here,
+				# because there is no capture.
+				var face_tex: Texture2D = _prepared_face_texture(art_file, art_tex)
+				if face_tex != null:
+					tex = face_tex
+					from_art = true
+					if _blackface_nc(game):
+						# NC (PVLDS_GRADFIX6_NC=blackface, target in
+						# PVLDS_GF6_NC_TARGET): the pre-GRADFIX6
+						# bookkeeping restored for one named game -
+						# the dark solid accepted as its face,
+						# cached and stamped below, so the sweep
+						# smoke's dwell leg fails by name.
+						tex = TextureFactory.make_solid(Color(0.08, 0.08, 0.12))
 		if tex == null:
+			# FIX162 (§4.6): the title-kind render door is
+			# IDLE-GATED — a composed title render may only
+			# START while the drum is at rest (the travel
+			# predicate FIX161's frozenmove used). While
+			# travelling the face defers unstamped and
+			# uncached; the settle guarantee re-issues it at
+			# rest. Art faces never reach this door.
+			if _swing_active or page_slide_active():
+				_fill_deferred_styled = true
+				_art_apply_branch = "deferred"
+				return
 			_art_apply_branch = "styled" if _art_apply_branch == "" else _art_apply_branch + "+styled" ## GRADFIX17 telemetry
 			var tel_styled_t0: int = Time.get_ticks_usec() ## GRADFIX17 telemetry
 			tex = await _factory.render_texture(RoomSpecs.panel_spec(game, _store, _pinemhi_mark(game)), _panel_face_px)
@@ -7711,6 +7981,12 @@ func _fill_one_face_sync(idx: int, gen: int) -> void:
 		_restore_power("face_arrived")
 	_panel_art_aspect[idx] = art_aspect if from_art else 0.0
 	_rederive_card_plate(idx, game)
+	# FIX162: the face stands — dress the shader (badges +
+	# mark from the live truths the key encodes) and bind
+	# the card's rest (its backglass) for the undressed
+	# state and the power-on's subject discipline.
+	_bind_card_rest(idx, game, quad)
+	_apply_card_face_state(idx, game)
 	if _panel_pop[idx] > 0.0:
 		# The card is already popped (focus rested while its
 		# face streamed in): force the pop transform to
@@ -9528,6 +9804,15 @@ func _apply_flip_side(idx: int, back_up: bool) -> void:
 			from_art = false ## the nameplate NC's removal stands on both sides of the turn
 		_panel_plates[idx].visible = not back_up and from_art
 		_panel_labels[idx].visible = not back_up and from_art
+	# FIX162: the mark word rides the same discipline as the
+	# nameplate — hidden while the back stands, re-derived
+	# from the standing mark when the front returns.
+	var ml: Label3D = nodes.get("mark_label") as Label3D
+	if ml != null:
+		if back_up:
+			ml.visible = false
+		else:
+			_sync_mark_label(idx, _visible_games[idx])
 	if idx < _panel_launches.size() and _panel_launches[idx] != null:
 		_panel_launches[idx].pick_enabled = not back_up and _mode == "wall" \
 			and _panels[idx].visible and not (_tournament and not _tournament_launchable(idx))
@@ -12786,16 +13071,19 @@ func _update_power(delta: float) -> void:
 ## The SUBJECT the performance plays on (the graduation's
 ## reading of the user's law): the card's resting face is
 ## the author shot, so the mimic performs on the BACKGLASS
-## - the shipped subject from before the shot era - rendered
-## once per game and cached in _power_subject_cache (the
-## window fill warms the extraction itself; focus time never
-## extracts). A table with NO author shot keeps the shipped
+## - the shipped subject from before the shot era. FIX162:
+## the subject is the backglass's PREPARED ART TEXTURE (the
+## same texture the card's own rest bind wears), never a
+## rendered face — the rendered-subject cache is deleted,
+## and the badges ride the overlay as uniforms. The window
+## fill warms the extraction itself; focus time never
+## extracts. A table with NO author shot keeps the shipped
 ## behavior exactly: its resting face IS the backglass (or
 ## the embedded/title face), and the performance samples
 ## the face the card already wears. A shot table with no
 ## backglass at all has nothing to perform on: the shot
 ## simply stands (marked missed, like a not-ready face).
-## Either way the overlay samples a rendered face texture,
+## Either way the overlay samples a prepared face texture,
 ## so no extraction or file work ever happens on focus. A
 ## card whose face texture is somehow not ready is skipped
 ## for this focus (marked missed), never retried per frame.
@@ -12823,33 +13111,25 @@ func _start_power(panel: ClickableQuad) -> void:
 		print("POWER: start game=\"%s\" skipped (face still the placeholder)" % label)
 		return
 	var on_tex: Texture2D = null
-	var on_rendered: bool = false
+	var subject_substituted: bool = false ## FIX162: a prepared backglass subject replaced the sampled face below (the undressed guard's witness)
 	if game != null:
 		var on_path: String = game.pair_on_art()
 		if on_path != "":
-			if OS.get_environment("PVLDS_GRADFIX12_NC") == "powerbadge":
-				# NC (GRADFIX12 item 2): the pre-fix binding -
-				# the raw On art rides the overlay, badgeless
-				# by construction, and the subject cache below
-				# ignores the favourite state - so the xpress
-				# smoke's "x-press star:" legs fail by name.
-				on_tex = TextureFactory.load_art_texture(on_path)
-			else:
-				# GRADFIX12 item 2: the crossfade's target is
-				# the On half rendered as a face under the
-				# CURRENT favourite state (the badge composed
-				# on it), cached per state - never the raw art.
-				on_tex = _power_on_cached(game)
-				if on_tex == null:
-					_prepare_power_on(panel, game)
-					return
-				on_rendered = true
+			# FIX162: the crossfade's target is the On half's
+			# prepared art texture itself — the badges ride
+			# the overlay as uniforms (see the tail below),
+			# where the GRADFIX12 per-state rendered cache
+			# used to compose them onto a capture.
+			on_tex = _power_on_cached(game)
+			if on_tex == null:
+				_prepare_power_on(panel, game)
+				return
 	if on_tex != null and game != null and not game.has_shot_face():
 		# GRADFIX8 item 2: a pair card's STANDING face is now
 		# its lit On half (GameEntry._standing_face), so the
 		# panel's own texture no longer holds the unlit glass
 		# this crossfade starts from. Perform on the backglass
-		# subject instead - the same Off extraction render the
+		# subject instead - the same Off extraction the
 		# shot-faced path below uses - so the cascade's first
 		# instant is the dark glass exactly as before the fix,
 		# and only the resting wall changed. (A shot-faced pair
@@ -12860,6 +13140,7 @@ func _start_power(panel: ClickableQuad) -> void:
 			_prepare_power_subject(panel, game)
 			return
 		face_tex = pair_subject
+		subject_substituted = true
 	if on_tex == null and game != null and game.has_shot_face():
 		# The shot era's subject rule: perform on the
 		# backglass, not on the shot the card rests at.
@@ -12869,19 +13150,46 @@ func _start_power(panel: ClickableQuad) -> void:
 			return
 		var subject: Texture2D = _power_subject_cached(game)
 		if subject == null:
-			# Not rendered yet: prepare it off the frame
+			# Not prepared yet: prepare it off the frame
 			# path; the preparation retries the start when
 			# it lands, if this card still holds the settle.
 			_prepare_power_subject(panel, game)
 			return
 		face_tex = subject
+		subject_substituted = true
+	if panel.is_shader_faced() and not panel.face_is_dressed() and not subject_substituted:
+		# FIX162: the card has not dressed and no subject was
+		# substituted above — the sampled "face" is the card's
+		# rest standing in for a face that has not landed yet.
+		# Skip like the placeholder case at the head; the
+		# face's arrival in the fill clears the missed mark
+		# and the performance starts on the real face.
+		_power_missed = panel
+		print("POWER: start game=\"%s\" skipped (face not dressed yet)" % label)
+		return
+	# FIX162: the overlay's badge set. The subjects are raw
+	# art now, so the badges the settled performance must
+	# carry are supplied as uniforms from the live truths —
+	# unless the subject is a composed title face (its badges
+	# are baked into its own texture), or the GRADFIX12 NC
+	# stands (PVLDS_GRADFIX12_NC=powerbadge: the badgeless
+	# pre-fix performance, against which the xpress smoke's
+	# "x-press star:" legs fail by name).
+	var badges: Dictionary = {}
+	if game != null and OS.get_environment("PVLDS_GRADFIX12_NC") != "powerbadge":
+		var art_subject: bool = subject_substituted or on_tex != null
+		if not art_subject:
+			var pidx: int = _panels.find(panel)
+			art_subject = pidx >= 0 and pidx < _panel_art_aspect.size() and _panel_art_aspect[pidx] > 0.0
+		if art_subject:
+			badges = _card_face_state(game, _store != null and _store.is_favorite(game.game_id), game.is_pup_tagged(), _pinemhi_mark(game))
 	_power_panel = panel
 	_power_game = game
 	_power_t = 0.0
 	_power_phase = 1
 	_power_pair = on_tex != null
 	_power_mode = 3 if _power_pair else 2
-	_build_power_overlay(panel, face_tex, on_tex, on_rendered)
+	_build_power_overlay(panel, face_tex, on_tex, badges)
 	print("POWER: start game=\"%s\" mode=%d %s" % [
 		label, _power_mode,
 		"pair-crossfade" if _power_pair else "mimic"])
@@ -12889,71 +13197,42 @@ func _start_power(panel: ClickableQuad) -> void:
 	_apply_power()
 
 
-## The favourite state a power render must be composed
-## under right now (GRADFIX12 item 2): the badge is part of
-## a rendered face, so every cached power render is keyed
-## by it - a favourite toggle changes the key, the stale
-## render stops serving, and the performance re-prepares
-## under the new state instead of standing a badgeless (or
-## wrongly badged) performance over the toggled face. The
-## powerbadge NC collapses the key to false: the pre-fix
-## caches that ignored the flag altogether.
-func _power_fav_key(game: GameEntry) -> bool:
-	if OS.get_environment("PVLDS_GRADFIX12_NC") == "powerbadge":
-		return false
-	return _store != null and _store.is_favorite(game.game_id)
-
-
-## The power-on's subject for a shot-faced game: its
-## backglass rendered as a face (the same art render the
-## card itself would wear without a shot - strip suppressed,
-## the nameplate carries the name), cached per game for the
-## library adoption. Null while unrendered - or while the
-## cached render wears the OTHER favourite state (it was
-## composed before a toggle; the performance must not
-## stand it over the face the toggle just made).
+## FIX162: the power-on's subject for a shot-faced game:
+## its backglass's PREPARED ART TEXTURE (the same texture the
+## card's rest bind wears), answered from the decode pipeline
+## — never a rendered face. Null while the backglass has not
+## been prepared anywhere yet; _prepare_power_subject owns
+## the warming. There is no favourite/mark keying any more:
+## the badges ride the overlay as uniforms read live at
+## build time, so no cached subject can wear a stale badge
+## (the GRADFIX12 law, kept by construction instead of by
+## cache invalidation). The xpress smoke reads this method
+## for its trace, as it did the rendered cache's.
 func _power_subject_cached(game: GameEntry) -> Texture2D:
-	var ent: Variant = _power_subject_cache.get(game.game_id, null)
-	if ent == null:
+	var path: String = game.backglass_face_path_ready()
+	if path == "":
 		return null
-	var arr: Array = ent as Array
-	if arr.size() >= 3 and bool(arr[1]) != _power_fav_key(game):
-		return null
-	# SCOREMARK (glyph MARKWORD): the wordmark badge rides the power faces on the
-	# favourite's exact discipline (the GRADFIX12 item 2 law
-	# above) - an entry composed under the other mark state
-	# is stale the same way.
-	if arr.size() < 4 or int(arr[3]) != _pinemhi_mark(game):
-		return null
-	return arr[arr.size() - 1] as Texture2D
+	return _prepared_face_texture(path)
 
 
-## The pair crossfade's On half, rendered as a face under
-## the current favourite state (GRADFIX12 item 2) - the
-## settled overlay of a pair card IS this texture, so the
-## badge the player toggled must be composed on it, exactly
-## as it is composed on the standing face. Null while
-## unrendered or while the cache wears the other state.
+## FIX162: the pair crossfade's On half as a prepared art
+## texture — the settled overlay of a pair card IS this
+## texture, with the overlay's badge uniforms over it,
+## exactly as the standing card wears its own shader's.
+## Null while unprepared.
 func _power_on_cached(game: GameEntry) -> Texture2D:
-	var ent: Variant = _power_on_cache.get(game.game_id, null)
-	if ent == null:
+	var path: String = game.pair_on_art()
+	if path == "":
 		return null
-	var arr: Array = ent as Array
-	if arr.size() >= 3 and bool(arr[1]) != _power_fav_key(game):
-		return null
-	# SCOREMARK (glyph MARKWORD): the wordmark badge rides the power faces on the
-	# favourite's exact discipline (the GRADFIX12 item 2 law
-	# above) - an entry composed under the other mark state
-	# is stale the same way.
-	if arr.size() < 4 or int(arr[3]) != _pinemhi_mark(game):
-		return null
-	return arr[arr.size() - 1] as Texture2D
+	return _prepared_face_texture(path)
 
 
-## Render a game's pair On face off the frame path and,
-## if its card still holds the settle when the render
-## lands, start the performance then (the subject
-## preparation's shape, for the crossfade's target).
+## FIX162: warm a game's pair On texture off the frame path
+## (dispatch the decode pump, poll for the prepared texture)
+## and, if its card still holds the settle when it lands,
+## start the performance then (the subject preparation's
+## shape, for the crossfade's target). The poll is bounded;
+## a stale preparation just leaves the texture warm.
 func _prepare_power_on(panel: ClickableQuad, game: GameEntry) -> void:
 	if bool(_power_on_inflight.get(game.game_id, false)):
 		return
@@ -12962,30 +13241,30 @@ func _prepare_power_on(panel: ClickableQuad, game: GameEntry) -> void:
 		return
 	_power_on_inflight[game.game_id] = true
 	var gen: int = _gen
-	var fav: bool = _power_fav_key(game)
-	var pmh: int = _pinemhi_mark(game)
+	_art_pipe_dispatch_one(on_path)
+	var waited: int = 0
 	var tex: Texture2D = null
-	var src: Texture2D = TextureFactory.load_art_texture(on_path)
-	if src != null:
-		tex = await _factory.render_texture(RoomSpecs.art_spec(game, src, _store, false, pmh), _panel_face_px)
+	while gen == _gen and waited < 1200:
+		tex = _prepared_face_texture(on_path)
+		if tex != null:
+			break
+		await get_tree().process_frame
+		waited += 1
 	_power_on_inflight.erase(game.game_id)
-	if tex != null and _power_fav_key(game) == fav and _pinemhi_mark(game) == pmh:
-		_power_on_cache[game.game_id] = [on_path, fav, tex, pmh]
 	if gen != _gen:
 		return
 	if tex != null and _power_panel == null and _power_candidate == panel and panel != _power_missed:
 		_start_power(panel)
 
 
-## Render a game's power-on subject off the frame path and,
-## if its card still holds the settle when the render lands,
+## FIX162: warm a game's power-on subject off the frame path
+## and, if its card still holds the settle when it lands,
 ## start the performance then. One preparation per game at
 ## a time; a stale preparation (focus moved, wall rebuilt)
-## just leaves the cache warm for the next visit.
+## just leaves the texture warm for the next visit.
 func _prepare_power_subject(panel: ClickableQuad, game: GameEntry) -> void:
 	if bool(_power_subject_inflight.get(game.game_id, false)):
 		return
-	_power_subject_inflight[game.game_id] = true
 	var gen: int = _gen
 	# GRADFIX6 items 2+3: the ready probe only - a cold
 	# backglass must not extract synchronously on the focus
@@ -12998,23 +13277,21 @@ func _prepare_power_subject(panel: ClickableQuad, game: GameEntry) -> void:
 		if not _power_prefetch_asked.has(game.game_id):
 			_power_prefetch_asked[game.game_id] = true
 			art_prefetch_requested.emit([game])
-		_power_subject_inflight.erase(game.game_id)
 		return
-	if path != "":
-		_power_prefetch_asked.erase(game.game_id)
-	var fav: bool = _power_fav_key(game)
-	var pmh: int = _pinemhi_mark(game)
+	if path == "":
+		return
+	_power_prefetch_asked.erase(game.game_id)
+	_power_subject_inflight[game.game_id] = true
+	_art_pipe_dispatch_one(path)
+	var waited: int = 0
 	var tex: Texture2D = null
-	if path != "":
-		var src: Texture2D = TextureFactory.load_art_texture(path)
-		if src != null:
-			tex = await _factory.render_texture(RoomSpecs.art_spec(game, src, _store, false, pmh), _panel_face_px)
+	while gen == _gen and waited < 1200:
+		tex = _prepared_face_texture(path)
+		if tex != null:
+			break
+		await get_tree().process_frame
+		waited += 1
 	_power_subject_inflight.erase(game.game_id)
-	if tex != null and _power_fav_key(game) == fav and _pinemhi_mark(game) == pmh:
-		# GRADFIX12 item 2: the cache entry carries the
-		# favourite state it was composed under (a toggle
-		# mid-render must not let a stale badge state land).
-		_power_subject_cache[game.game_id] = [path, fav, tex, pmh]
 	if gen != _gen:
 		return
 	if tex != null and _power_panel == null and _power_candidate == panel and panel != _power_missed:
@@ -13025,18 +13302,18 @@ func _prepare_power_subject(panel: ClickableQuad, game: GameEntry) -> void:
 ## card's face: sized to the WHOLE face (a dome face is
 ## full-bleed art - the nameplate is 3D furniture riding
 ## above the overlay, not a band painted into the face), and
-## sampling the subject's rendered face texture whole. A
-## pair card's On texture rides as the shader's second
-## source, windowed by the same centered cover rule
-## CardFace draws the face with, so the crossfade's two
-## pictures register pixel for pixel.
-func _build_power_overlay(panel: ClickableQuad, face_tex: Texture2D, on_tex: Texture2D, on_rendered: bool = false) -> void:
+## sampling the subject's texture whole. FIX162: the subject
+## and the pair On source are PREPARED FACE TEXTURES (exactly
+## _panel_face_px, cover-cropped by prepare_face_image), so
+## they bind directly — the AtlasTexture windowing the
+## rendered faces needed is gone — and the badge set rides
+## as uniforms (badges: the _card_face_state dictionary the
+## caller resolved, {} for a badgeless performance), drawn
+## by the mimic shader's own badge block in the card
+## shader's geometry, so the settled overlay and the
+## standing card are the same picture.
+func _build_power_overlay(panel: ClickableQuad, face_tex: Texture2D, on_tex: Texture2D, badges: Dictionary = {}) -> void:
 	var art_rect: Rect2 = Rect2(0.0, 0.0, float(_panel_face_px.x), float(_panel_face_px.y))
-	var face_atlas: AtlasTexture = AtlasTexture.new()
-	face_atlas.atlas = face_tex
-	face_atlas.region = Rect2(art_rect.position, Vector2(
-		minf(art_rect.size.x, float(face_tex.get_width())),
-		minf(art_rect.size.y, float(face_tex.get_height()))))
 	_power_mat = ShaderMaterial.new()
 	_power_mat.shader = MIMIC_SHADER
 	# The overlay's rung in the card stack (see
@@ -13044,27 +13321,19 @@ func _build_power_overlay(panel: ClickableQuad, face_tex: Texture2D, on_tex: Tex
 	# the face (-3) and the plate (-2), under the label (0).
 	if OS.get_environment("PVLDS_GRAD_NC") != "nofaceorder":
 		_power_mat.render_priority = -1
-	_power_mat.set_shader_parameter("face_tex", face_atlas)
+	_power_mat.set_shader_parameter("face_tex", face_tex)
 	_power_mat.set_shader_parameter("power", 0.0)
 	_power_mat.set_shader_parameter("sweep", 0.0)
 	_power_mat.set_shader_parameter("has_pair", 0.0)
+	_power_mat.set_shader_parameter("badge_atlas", ClickableQuad.badge_atlas_texture())
+	var bmask: int = (1 if bool(badges.get("fav", false)) else 0) \
+		| (2 if bool(badges.get("pup", false)) else 0)
+	_power_mat.set_shader_parameter("badge_mask", bmask)
+	_power_mat.set_shader_parameter("mark_state", int(badges.get("mark", 0)))
+	_power_mat.set_shader_parameter("mark_color", badges.get("mark_color", Color(0.28, 0.28, 0.36)) as Color)
+	_power_mat.set_shader_parameter("mark_disc", 1.0 if bool(badges.get("mark_disc", false)) else 0.0)
 	if on_tex != null:
-		var on_atlas: AtlasTexture = AtlasTexture.new()
-		on_atlas.atlas = on_tex
-		var ow: float = float(on_tex.get_width())
-		var oh: float = float(on_tex.get_height())
-		if on_rendered:
-			# GRADFIX12 item 2: the On source is already a
-			# rendered FACE (CardFace covered it onto the
-			# face canvas and composed the badge on it) -
-			# it rides whole; cover-windowing it again
-			# would crop the badge's corner away.
-			on_atlas.region = Rect2(0.0, 0.0, ow, oh)
-		else:
-			var cover: float = maxf(art_rect.size.x / ow, art_rect.size.y / oh)
-			var win: Vector2 = art_rect.size / cover
-			on_atlas.region = Rect2((Vector2(ow, oh) - win) * 0.5, win)
-		_power_mat.set_shader_parameter("on_tex", on_atlas)
+		_power_mat.set_shader_parameter("on_tex", on_tex)
 		_power_mat.set_shader_parameter("has_pair", 1.0)
 		_power_mat.set_shader_parameter("pair_mix", 0.0)
 	var qm: QuadMesh = QuadMesh.new()
@@ -13503,6 +13772,14 @@ func _process(delta: float) -> void:
 	# drum's motion state BEFORE this frame's swing update -
 	# the frame record below reads it against the after.
 	_telemetry_start_if_needed()
+	if _warmup_quad != null:
+		# FIX162 (§4.7): the boot warm-up card's watch — it
+		# stands until the wall is ready and it has certainly
+		# been drawn (90 frames), then it leaves.
+		_warmup_frames += 1
+		if wall_ready and _warmup_frames > 90:
+			_warmup_quad.queue_free()
+			_warmup_quad = null
 	var telemetry_motion_was_active: bool = _swing_active or _nc_roll_dir != 0 or absf(_swing_vel) > 0.0001
 	var telemetry_applied_yaw_before: float = _wall.rotation.y if _wall != null else _drum_yaw
 	_update_background(delta) ## the starfield drift (GRADFIX4 item 5d) - its own beat, ungated
