@@ -5993,18 +5993,20 @@ func _setup_panel_surface_assertions() -> void:
 	# FIX122: the EDGE ARROWS dial makes it NINE.
 	# FIX138: the HYPERSPACE dial's deletion returns it to NINE.
 	# FIX160: the VR STICKS dial makes it TEN.
-	_setup_panel_expect(_room._focusables.size() == 10
+	# FIX163: the WALL MOTION dial's return makes it ELEVEN.
+	_setup_panel_expect(_room._focusables.size() == 11
 		and _room._focusables.has(_room.setup_panel_scan_quad())
 		and _room._focusables.has(_room.setup_panel_download_quad())
 		and _room._focusables.has(_room.setup_panel_wovp_paste_quad())
 		and _room._focusables.has(_room.setup_panel_wovp_test_quad())
 		and _room._focusables.has(_room.setup_panel_stars_quad())
+		and _room._focusables.has(_room.setup_panel_motion_quad())
 		and _room._focusables.has(_room.setup_panel_ipdb_quad())
 		and _room._focusables.has(_room.setup_panel_watcher_quad())
 		and _room._focusables.has(_room.setup_panel_arrows_quad())
 		and _room._focusables.has(_room.setup_panel_vrsticks_quad())
 		and _room._focusables.has(_room.setup_panel_back_quad()),
-		"XR setup: focus navigation is confined to the panel's ten buttons")
+		"XR setup: focus navigation is confined to the panel's eleven buttons")
 	_setup_panel_expect(_room._focused == _room.setup_panel_scan_quad(),
 		"XR setup: focus opens on SCAN LIBRARY")
 	# Confinement under travel: TAB around the stops and
