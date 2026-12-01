@@ -17426,8 +17426,8 @@ func _drive_shaderface_smoke() -> void:
 			_sf_census_idx = -1
 			for i: int in range(fs.size()):
 				var row: Dictionary = fs[i] as Dictionary
-				if bool(row.get("from_art", false)) and str(row.get("face", "")) == "real":
-					_sf_census_idx = i
+				if bool(row.get("from_art", false)) and not bool(row.get("is_unreal", true)):
+					_sf_census_idx = int(row.get("idx", -1))
 					break
 			if _sf_census_idx < 0:
 				_sf_expect(false, "no art-dressed card stands for the mark census")
