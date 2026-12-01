@@ -17227,13 +17227,17 @@ func _sf_sample_travel() -> void:
 	_sf_last_art_count = art
 
 
-## One tap-chain step at field cadence (320 ms taps, the
-## facecache smoke's shape), shared by both directions.
+## One tap-chain step at field cadence, shared by both
+## directions. A tap is CLOSED-LOOP: the stick is held until
+## the room registers the step (its swing starts), then
+## released — an open-loop pulse can fall entirely between
+## two polls on a slow box and the chain would tap forever
+## without moving (the first run's 1,433 taps at one seat).
 ## Returns true when the target column is reached.
 func _sf_chain_step() -> bool:
 	var now: int = Time.get_ticks_msec()
 	if _sf_stick_held:
-		if now >= _sf_tap_release_msec:
+		if _room.swing_active() or now >= _sf_tap_release_msec:
 			_input_feed_stick_x(0.0)
 			_sf_stick_held = false
 			_sf_tap_next_msec = now + 200
@@ -17243,7 +17247,7 @@ func _sf_chain_step() -> bool:
 	var centre: int = _room._centre_index
 	if centre < 0:
 		return false
-	var col: int = centre / RoomView.PAGE_SIZE
+	var col: int = _room._grid_coord(centre).x
 	# Reached-or-passed ends the chain: a held tap can carry
 	# the centre past the target column between samples (the
 	# room's own hold-step machinery), so exact equality
@@ -17253,7 +17257,7 @@ func _sf_chain_step() -> bool:
 	var dir: int = 1 if _sf_target_col > col else -1
 	_input_feed_stick_x(float(dir))
 	_sf_stick_held = true
-	_sf_tap_release_msec = now + 120
+	_sf_tap_release_msec = now + 1500
 	_sf_taps += 1
 	return false
 
