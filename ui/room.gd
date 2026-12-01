@@ -31,6 +31,7 @@ signal display_settings_changed ## a SETUP display dial turned (the starfield): 
 signal pinemhi_watcher_toggled(on: bool) ## PINEMHI2 (Part B): the SETUP panel's PINEMHI WATCHER dial flipped: Main flips + saves the config's watcher-management toggle (the room never holds config)
 signal edge_arrows_toggled(on: bool) ## FIX122: the SETUP panel's EDGE ARROWS dial flipped: Main flips + saves the config's edge-arrows toggle (the room never holds config)
 signal vr_stick_scroll_toggled(on: bool) ## FIX160: the SETUP panel's VR STICKS SCROLL WALL dial flipped: Main flips + saves the config's vr_stick_scroll toggle (the room never holds config)
+signal wall_motion_toggled(mode: String) ## FIX163: the SETUP panel's WALL MOTION dial flipped: Main flips + saves the config's wall_motion_mode (the room never holds config)
 
 const PAGE_COLS: int = 4
 const PAGE_ROWS: int = 3
@@ -1077,14 +1078,14 @@ static var debug_gf16_nc: String = ""
 static var debug_gf17_nc: String = ""
 ## Negative-control seam for the OPTIMIZE round (the harness
 ## env PVLDS_OPT_NC, set by Main before any room exists):
-## "smoothcruise" restores a continuous roll on a held stick
-## (the deleted SMOOTH gait's shape, minimal seam in
-## _update_swing / the _process poll), "costume" blanks the
-## drawn window's faces while a swing travels, "streamahead"
-## lifts the pipeline's per-frame apply cap on travel frames,
-## "evictvis" drops the eviction pass's visible-window guard,
-## "oldradius" is Main's (it assigns WALL_RADIUS before the
-## room exists). Empty in every real run.
+## "costume" blanks the drawn window's faces while a swing
+## travels, "streamahead" lifts the pipeline's per-frame
+## apply cap on travel frames, "evictvis" drops the eviction
+## pass's visible-window guard, "oldradius" is Main's (it
+## assigns WALL_RADIUS before the room exists). (The
+## "smoothcruise" value retired with FIX163: the roll it
+## restored is the production SMOOTH gait now, and the value
+## is inert if passed.) Empty in every real run.
 static var debug_opt_nc: String = ""
 ## Negative-control seam for the NEVERBLANK round (the
 ## harness env PVLDS_NEVERBLANK_NC, set by Main before any
@@ -1138,7 +1139,7 @@ var _bg_starfield_near: MeshInstance3D = null ## the near star shell (the GRAD F
 var _bg_backdrop: MeshInstance3D = null ## STARFIELD: the starless deep-colour backdrop behind the volume (LAYERED only)
 var _bg_volume_bands: Array[MultiMeshInstance3D] = [] ## STARFIELD: the volume's band nodes, near to far, each centred on EYE and drifting at its own depth-scaled rate
 var _starfield_mode: String = "layered" ## the SETUP dial: "layered" | "flat" | "off" (see set_starfield_mode)
-var _wall_motion_mode: String = "stepped" ## OPTIMIZE: STEPPED is the only gait - set_wall_motion_mode coerces every value to "stepped" (PANELFIT removed the panel button that wore it as a label)
+var _wall_motion_mode: String = "smooth" ## FIX163: the standing gait - "smooth" (the production roll driver) or "stepped" (the discrete step train); set_wall_motion_mode validates against the same pair the config holds
 var _bg_ring: MeshInstance3D = null ## always null since GRADFIX4 removed the orbit ring (item 5e); background_layers() skips it
 ## The card flip's standing state (GRADFIX6 item 1): one
 ## card at a time wears the turn - the one the player
@@ -1280,7 +1281,8 @@ var _setup_panel_scan_btn: ClickableQuad = null
 var _setup_panel_dl_btn: ClickableQuad = null
 var _setup_panel_wovp_paste_btn: ClickableQuad = null ## PASTE KEY: reads the WoVP key off the PC clipboard (VR has no keyboard - the paste IS the field)
 var _setup_panel_wovp_test_btn: ClickableQuad = null ## TEST KEY: Main validates the saved key and names whose it is
-var _setup_panel_stars_btn: ClickableQuad = null ## STARS: LAYERED/FLAT/OFF - the display dial (the GRAD FIX round); PANELFIT: full-width since the WALL MOTION button beside it was removed (the gait is STEPPED, always - a button that only re-affirmed it was a label in a control's clothes)
+var _setup_panel_stars_btn: ClickableQuad = null ## STARS: LAYERED/FLAT/OFF - the display dial (the GRAD FIX round); PANELFIT made it full-width when the WALL MOTION button beside it was removed; FIX163: WALL MOTION returns beside it (see _setup_panel_motion_btn)
+var _setup_panel_motion_btn: ClickableQuad = null ## FIX163: WALL MOTION: SMOOTH/STEPPED - the gait dial, back on the STARS row it shared in GRADFIX10 (the panel's stack has no eighth row inside its clearance law - see the build note)
 var _setup_panel_back_btn: ClickableQuad = null
 var _setup_panel_ipdb_btn: ClickableQuad = null ## CARDBACK/IPDBFIX: RE-APPLY IPDB DATA - Main re-applies the bundled snapshot, the panel's mirror of the desk's button
 var _setup_panel_watcher_btn: ClickableQuad = null ## PINEMHI2 (Part B): PINEMHI WATCHER: ON/OFF - the watcher-management dial, a full-width row under BACK's row (the panel's PINemHi presence is its face line; the dial stands beside it in the button stack)
@@ -1452,7 +1454,10 @@ var _swing_active: bool = false
 var _pointer_edge_scroll: PointerEdgeScroll = PointerEdgeScroll.new()
 var _scroll_arrows: ScrollEdgeArrows
 var _pointer_follow_focus: ClickableQuad = null
-var _nc_roll_dir: int = 0 ## debug_opt_nc="smoothcruise" seam only: the continuous roll's direction while it stands (0 in every production run - STEPPED never rolls)
+var _roll_dir: int = 0 ## FIX163: the production SMOOTH gait's roll direction while a roll stands (0 = no roll; STEPPED never rolls)
+var _roll_source: int = 0 ## FIX163: who armed the standing roll - 1 = the stick poll, 2 = pointer edge-scroll (only the source's own release ends it)
+var _edge_hold_dir: int = 0 ## FIX163: the direction of the edge-scroll hold in progress, by emitted steps (0 = no edge hold standing)
+var _edge_hold_count: int = 0 ## FIX163: emitted steps inside the current edge hold (the second same-direction emission arms the roll, the stick poll's shape)
 var _step_from_col: int = -1 ## OPTIMIZE telemetry: the standing step record's origin column (-1 = no step in flight)
 var _step_to_col: int = -1 ## OPTIMIZE telemetry: the standing step record's target column
 var _step_start_msec: int = 0 ## OPTIMIZE telemetry: when the standing step's travel began
@@ -1481,7 +1486,8 @@ var _focusables: Array[ClickableQuad] = []
 var _focused: ClickableQuad = null
 var _joy_cooldown: float = 0.0
 var _joy_hold_dir: Vector2 = Vector2.ZERO ## GRADFIX13 item 3: the direction of the stick hold in progress (ZERO = no hold) - the poll's hold bookkeeping (see the poll in _process)
-var _joy_hold_steps: int = 0 ## discrete steps fired inside the current continuous hold (OPTIMIZE: every step is discrete; the count survives only for the debug_opt_nc="smoothcruise" seam, which arms its roll on the second step)
+var _joy_hold_msec: int = 0 ## FIX163: the standing hold's age - the SMOOTH arm requires a deliberate hold (>= 300 ms), not merely a second step decision: a tap's release can reach the poll one frame late, and at slow frame rates that stale poll would otherwise arm the roll on a tap (the smoothroll smoke's tap conviction)
+var _joy_hold_steps: int = 0 ## discrete steps fired inside the current continuous hold (in the SMOOTH gait the count arms the roll on the hold's second step - see the poll)
 var _joy_axis_state_x: Array = [0, false] ## FIX114: the stick-step hysteresis state for the X axis, [latched direction, reversal-locked] - see _stick_axis_dir
 var _joy_axis_state_y: Array = [0, false] ## FIX114: the same for the Y axis
 var _joy_step_queued: Vector2 = Vector2.ZERO ## OPTIMIZE finish (hold cadence): one pending hold-REPEAT step (the hold's first step never queues) waiting for the drum to land + rest; cleared on release or direction change, fires only while the stick still holds its direction
@@ -1933,16 +1939,19 @@ func starfield_mode() -> String:
 	return _starfield_mode
 
 
-## The wall motion (OPTIMIZE round): STEPPED is the only
-## gait - the smooth-cruise saga is closed by the user's
-## ruling and the drum advances on the stepped spring alone
-## (see _update_swing). The SETUP panel's WALL MOTION button
-## stands as a label; its action lands here and coerces to
-## "stepped" like every other call. The driver mode is the
-## same word, always.
+## The wall motion (FIX163): the gait is real again -
+## "smooth" is the production roll driver (a held stick or
+## edge dwell rolls; see _roll_extend / _roll_follow),
+## "stepped" is the OPTIMIZE discrete step train, kept
+## exactly. The SETUP panel's WALL MOTION dial and the
+## config both land here; an invalid value resolves to
+## "smooth" (the default), never an error. The driver mode
+## is the same word: the gait IS the driver.
 func set_wall_motion_mode(mode: String) -> void:
 	var telemetry_old_mode: String = _wall_motion_mode ## scroll telemetry: the dial event's before (read-only)
-	_wall_motion_mode = "stepped" ## OPTIMIZE: any value coerces to the one gait
+	_wall_motion_mode = mode if mode == "stepped" or mode == "smooth" else "smooth"
+	if _roll_dir != 0 and _wall_motion_mode != "smooth":
+		_end_roll() ## a gait change away from smooth lands the standing roll first
 	if _scroll_telemetry_started and telemetry_old_mode != _wall_motion_mode:
 		var dial_fields: Dictionary = _telemetry_context()
 		dial_fields["old_mode"] = telemetry_old_mode
@@ -1956,7 +1965,7 @@ func wall_motion_mode() -> String:
 
 
 func _wall_driver_mode() -> String:
-	return "stepped"
+	return _wall_motion_mode ## FIX163: the driver is the gait (the roll driver under "smooth", the step train under "stepped")
 
 
 func wall_driver_mode() -> String:
@@ -2015,7 +2024,7 @@ func _telemetry_context() -> Dictionary:
 		"applied_yaw_deg": rad_to_deg(_wall.rotation.y) if _wall != null else rad_to_deg(_drum_yaw),
 		"angular_velocity_deg_s": rad_to_deg(_swing_vel),
 		"gait": "stepped",
-		"nc_roll_dir": _nc_roll_dir,
+		"roll_dir": _roll_dir,
 		"hold_dir_x": _joy_hold_dir.x,
 		"hold_dir_y": _joy_hold_dir.y,
 		"hold_steps": _joy_hold_steps,
@@ -4750,6 +4759,8 @@ func _refresh_all_card_plates() -> bool:
 func _set_centre(index: int, snap: bool = false) -> void:
 	if _visible_games.is_empty():
 		return
+	_roll_dir = 0 ## FIX163: any centre command supersedes a standing roll (the roll's own drive never calls here - it commits centre itself, in _roll_follow)
+	_roll_source = 0
 	var clamped: int = clampi(index, 0, _visible_games.size() - 1)
 	var col: int = _grid_coord(clamped).x
 	var target: float = _yaw_for_column(col)
@@ -4763,7 +4774,7 @@ func _set_centre(index: int, snap: bool = false) -> void:
 		_swing_vel = 0.0
 		_swing_active = false
 		_swing_journey = false
-		_nc_roll_dir = 0 ## a teleport kills the NC seam's roll outright (production never rolls)
+		_roll_dir = 0 ## a teleport kills the roll outright (already cleared at the door; restated for the snap's own record)
 		_step_from_col = -1 ## a teleport is not a step: no settle record
 		_step_to_col = -1
 		if _wall != null:
@@ -4818,7 +4829,7 @@ func _set_centre(index: int, snap: bool = false) -> void:
 				"window_ms": float(tel_c_t1 - tel_c_t0) / 1000.0,
 				"frames_ms": float(tel_c_t2 - tel_c_t1) / 1000.0,
 				"fill_ms": float(Time.get_ticks_usec() - tel_c_t2) / 1000.0,
-				"col": col, "nc_roll_dir": _nc_roll_dir, "snap": snap,
+				"col": col, "roll_dir": _roll_dir, "snap": snap,
 			})
 		# No companion follows the centre any more (the flip
 		# replaced the wing/board): a centre change is one of
@@ -4841,72 +4852,188 @@ func _set_centre(index: int, snap: bool = false) -> void:
 ## envelope the law always promised - motion never gates
 ## input and no journey takes longer than it used to - and
 ## the landing is exact: inside a hair of the target the drum
-## snaps onto it, at rest, like it always did. The SMOOTH
-## driver and the held-stick cruise that rode it are deleted
-## (the OPTIMIZE round, the user's ruling closing the
-## smooth-cruise saga): a held stick repeats discrete steps
-## at the poll's step-repeat cadence, each retargeting
-## through _set_centre's journey logic above, so a hold is a
-## train of discrete steps with settle plateaus.
+## snaps onto it, at rest, like it always did.
+##
+## FIX163: the SMOOTH gait rides this same spring. In the
+## stepped gait a held stick repeats discrete steps at the
+## poll's step-repeat cadence, each retargeting through
+## _set_centre's journey logic above - a train of discrete
+## steps with settle plateaus, exactly as OPTIMIZE left it.
+## In the smooth gait the poll arms the ROLL on the hold's
+## second step (see _roll_extend): the target keeps extending
+## ahead of the drum so the spring never lands, and the
+## centre is DERIVED from the drum's yaw as it passes each
+## column (_roll_follow) - position is the truth, and every
+## roll exit settles through _end_roll, at most half a
+## column from where the drum was released.
 func _update_swing(delta: float) -> void:
-	if _nc_roll_dir != 0:
-		_nc_roll_drive() ## debug_opt_nc="smoothcruise" seam only (never armed in production)
-	if not _swing_active or _wall == null:
-		return
-	var tau: float = maxf(_swing_duration / (3.5 + 0.55 * log(maxf(_swing_cols, 1.0))), 0.02)
-	if _swing_journey:
-		tau = maxf(tau, 0.11)
-	var omega: float = 2.0 / tau
-	var x: float = omega * delta
-	var ex: float = 1.0 / (1.0 + x + 0.48 * x * x + 0.235 * x * x * x)
-	var change: float = _drum_yaw - _swing_to
-	var temp: float = (_swing_vel + omega * change) * delta
-	_swing_vel = (_swing_vel - omega * temp) * ex
-	_drum_yaw = _swing_to + (change + temp) * ex
-	if absf(_drum_yaw - _swing_to) < 0.00035 and absf(_swing_vel) < 0.05:
-		_drum_yaw = _swing_to
-		_swing_vel = 0.0
-		_swing_active = false
-		_swing_journey = false
-		_step_rest_timer = STEP_REST_SEC ## OPTIMIZE finish: a queued hold-repeat waits out this rest (the inter-step plateau)
-		_step_landed() ## OPTIMIZE telemetry: the step record closes with its settle duration
-	_wall.rotation.y = _drum_yaw
+	if _roll_dir != 0:
+		_roll_extend() ## FIX163: the roll's target extension (may end the roll - the shelf's end, a context break)
+	if _swing_active and _wall != null:
+		var tau: float = maxf(_swing_duration / (3.5 + 0.55 * log(maxf(_swing_cols, 1.0))), 0.02)
+		if _swing_journey:
+			tau = maxf(tau, 0.11)
+		var omega: float = 2.0 / tau
+		var x: float = omega * delta
+		var ex: float = 1.0 / (1.0 + x + 0.48 * x * x + 0.235 * x * x * x)
+		var change: float = _drum_yaw - _swing_to
+		var temp: float = (_swing_vel + omega * change) * delta
+		_swing_vel = (_swing_vel - omega * temp) * ex
+		_drum_yaw = _swing_to + (change + temp) * ex
+		if absf(_drum_yaw - _swing_to) < 0.00035 and absf(_swing_vel) < 0.05:
+			_drum_yaw = _swing_to
+			_swing_vel = 0.0
+			_swing_active = false
+			_swing_journey = false
+			_step_rest_timer = STEP_REST_SEC ## OPTIMIZE finish: a queued hold-repeat waits out this rest (the inter-step plateau)
+			_step_landed() ## OPTIMIZE telemetry: the step record closes with its settle duration
+		_wall.rotation.y = _drum_yaw
+	if _roll_dir != 0 and _wall != null:
+		_roll_follow() ## FIX163: the centre (and the focus) follow the drum's actual yaw
 
 
-## debug_opt_nc="smoothcruise" seam ONLY (PVLDS_OPT_NC, set by
-## Main before the room exists; empty in every real run): the
-## deleted SMOOTH gait's shape in miniature - while the seam's
-## roll stands, the swing's target keeps extending column by
-## column ahead of the drum, so the spring never lands and no
-## settle plateau forms. Armed by the _process poll when a
-## held stick's second same-direction step would fire; ends
-## on release or at the shelf's end, where the ordinary
-## stepped landing settles the drum. Production code never
-## sets _nc_roll_dir.
-func _nc_roll_drive() -> void:
-	if _columns <= 0:
-		_nc_roll_dir = 0
+## FIX163: the production SMOOTH gait's roll (this is the
+## shape the retired NC cruise seam prototyped, rebuilt on
+## the FIX163 step-0 conviction). While the roll stands, the
+## swing's target keeps extending column by column ahead of
+## the drum, so the spring never lands and no settle plateau
+## forms. Armed by the _process poll on a held stick's second
+## same-direction step, or by _follow_centre on an edge
+## hold's second emitted step. The invariants:
+##
+## - POSITION IS THE TRUTH. The centre is derived from the
+##   drum's actual yaw (_roll_follow), never from the
+##   target, and the FOCUS rides the roll - the seam left
+##   focus at the arm point, and _follow_centre re-seated
+##   the drum on that stale focus the frame the roll ended:
+##   the field's snap-back (a whole roll's travel, reversed)
+##   and, under a continued hold into the shelf's end, its
+##   loop (snap back, re-arm, roll again - 96 re-arms in
+##   one 30 s box hold; see the FIX163 STATUS step 0).
+## - ONE EXIT DOOR. Every way out - release, direction
+##   change, the shelf's end, a context break, a gait
+##   change - passes through _end_roll, which settles the
+##   spring on the column nearest the drum (or the end
+##   column), so _follow_centre resumes to a focus and a
+##   centre that already agree.
+## - ENDS STOP. The extension clamps to the shelf; a roll
+##   that reaches the end dies there and settles ON the end
+##   column. The centre sequence is monotonic by
+##   construction (the spring cannot overshoot, and the
+##   derived centre only moves with the yaw).
+
+## The roll's context law (the seam's, verbatim in
+## substance): the roll stands only while its world stands -
+## the plain library wall, no panel or placard up, no load
+## wait, a card focused.
+func _roll_context_stands() -> bool:
+	return _mode == "wall" and not _tournament and not _placard_up and not _decl_up and not _setup_panel_up \
+		and _launching_game_id == "" and _focused != null and _panels.find(_focused) >= 0
+
+
+## The extension half (runs before the spring integrates):
+## the seam's pace law, unchanged - re-extend one column
+## when the drum closes within 0.6 column of the target,
+## the standing duration law recalibrates the spring. (That
+## law produced the roll the field called "fast" twice.)
+func _roll_extend() -> void:
+	if _columns <= 0 or not _roll_context_stands():
+		_end_roll()
 		return
 	var step_rad: float = deg_to_rad(ANGLE_STEP_DEG)
 	var target_col: int = clampi(int(roundf(_swing_to / step_rad)), 0, _columns - 1)
 	if absf(_drum_yaw - _swing_to) < step_rad * 0.6:
-		var next_col: int = clampi(target_col + _nc_roll_dir, 0, _columns - 1)
+		var next_col: int = clampi(target_col + _roll_dir, 0, _columns - 1)
 		if next_col == target_col:
-			_nc_roll_dir = 0 ## the shelf's end: the standing target settles through the spring
+			_end_roll(target_col) ## the shelf's end: the roll dies and settles ON the end column
 			return
 		_swing_to = _yaw_for_column(next_col)
 		_swing_cols = absf(_swing_to - _drum_yaw) / step_rad
 		_swing_duration = clampf(0.14 + 0.055 * sqrt(maxf(_swing_cols, 1.0)), SWING_MIN_SEC, SWING_MAX_SEC)
 		_swing_active = true
-		# The centre follows the extending target, one column
-		# at a time - bookkeeping only, no retarget.
-		var idx: int = _panel_in_column(next_col, _grid_coord(_centre_index).y if _centre_index >= 0 else 0)
-		if idx >= 0:
-			_centre_index = idx
-			_page = _centre_index / PAGE_SIZE
-			_refresh_window()
-			_refresh_card_frames()
-			_request_window_fill()
+
+
+## The derivation half (runs after the spring integrates):
+## the centre column is the column nearest the drum's ACTUAL
+## yaw, committed as the drum passes it - and the focus
+## rides to the same panel, so focus, centre and drum can
+## never disagree when the roll ends.
+func _roll_follow() -> void:
+	if _columns <= 0 or _panels.is_empty():
+		return
+	var step_rad: float = deg_to_rad(ANGLE_STEP_DEG)
+	var col: int = clampi(int(roundf(_drum_yaw / step_rad)), 0, _columns - 1)
+	var centre_col: int = _grid_coord(_centre_index).x if _centre_index >= 0 and _centre_index < _panels.size() else -1
+	if col != centre_col:
+		_roll_commit(col)
+
+
+## Commit the centre (and the focus) to a column's panel -
+## the roll's own bookkeeping: no swing retarget (the roll
+## owns the target), the window and the centred frame
+## follow, the fill is requested, exactly the work a stepped
+## centre change pays in _set_centre.
+func _roll_commit(col: int) -> void:
+	var band: int = _grid_coord(_centre_index).y if _centre_index >= 0 and _centre_index < _panels.size() else 0
+	var idx: int = _panel_in_column(col, band)
+	if idx < 0:
+		return
+	if idx != _centre_index:
+		_centre_index = idx
+		_page = _centre_index / PAGE_SIZE
+		_refresh_window()
+		_refresh_card_frames()
+		_request_window_fill()
+	if _panels[idx] != _focused:
+		_set_focused(_panels[idx])
+
+
+## The roll's one exit door: the roll clears, centre and
+## focus commit to the settle column, and the spring is
+## retargeted onto it by the standing duration law - its
+## velocity carried, never reset (the GRAD glide law). With
+## no column named, the settle column is the follow law's
+## committed centre - the position truth, already the
+## drum's nearest column as of the last completed follow -
+## so a release anywhere settles within half a column of
+## where the drum stood when the roll let go, and the
+## answer never depends on how much of one more frame the
+## spring integrated toward the extended target first
+## (the smoothroll smoke's release-0 conviction: a fresh
+## nearest(yaw) read after that extra frame flipped the
+## settle a full column past the release point at harness
+## pacing).
+func _end_roll(settle_col: int = -1) -> void:
+	if _roll_dir == 0:
+		return
+	_roll_dir = 0
+	_roll_source = 0
+	if _columns <= 0 or _panels.is_empty():
+		return
+	var step_rad: float = deg_to_rad(ANGLE_STEP_DEG)
+	var col: int = settle_col
+	if col < 0:
+		if _centre_index >= 0 and _centre_index < _panels.size():
+			col = _grid_coord(_centre_index).x
+		else:
+			col = clampi(int(roundf(_drum_yaw / step_rad)), 0, _columns - 1)
+	col = clampi(col, 0, _columns - 1)
+	_roll_commit(col)
+	var target: float = _yaw_for_column(col)
+	if absf(target - _drum_yaw) < 0.0001 and absf(_swing_vel) < 0.001:
+		_drum_yaw = target
+		_swing_to = target
+		_swing_vel = 0.0
+		_swing_active = false
+		_swing_journey = false
+		if _wall != null:
+			_wall.rotation.y = target
+		return
+	_swing_to = target
+	_swing_cols = absf(target - _drum_yaw) / step_rad
+	_swing_duration = clampf(0.14 + 0.055 * sqrt(maxf(_swing_cols, 1.0)), SWING_MIN_SEC, SWING_MAX_SEC)
+	_swing_journey = false ## a settle is not a journey: the spring keeps its short-travel stiffness
+	_swing_active = true
 
 
 ## debug_opt_nc="costume" seam ONLY (empty in every real
@@ -5072,7 +5199,7 @@ func _rebuild_wall() -> void:
 	_swing_active = false
 	_swing_vel = 0.0
 	_swing_journey = false
-	_nc_roll_dir = 0 ## a rebuild kills the NC seam's roll with the wall it travelled
+	_roll_dir = 0 ## a rebuild kills the roll with the wall it travelled
 	_step_from_col = -1
 	_step_to_col = -1
 	_pop_awake = true ## OPTIMIZE standing-cost cut: a rebuilt wall's pops start awake
@@ -6188,7 +6315,7 @@ func _face_cache_put(key: String, tex: Texture2D, aspect: float, art_path: Strin
 			_nb_sync_footer()
 			_telemetry_record("evict_deferred", {
 				"key": old, "via": "cap",
-				"nc_roll_dir": _nc_roll_dir, "swing": _swing_active,
+				"roll_dir": _roll_dir, "swing": _swing_active,
 			})
 			nb_guard += 1
 			if nb_guard > _face_cache_order.size():
@@ -6222,7 +6349,7 @@ func _face_cache_evict(key: String) -> void:
 			_nb_sync_footer()
 			_telemetry_record("evict_deferred", {
 				"key": key, "via": "force",
-				"nc_roll_dir": _nc_roll_dir, "swing": _swing_active,
+				"roll_dir": _roll_dir, "swing": _swing_active,
 			})
 			return
 		_nb_note_evict(key, ftex, "force") ## NEVERBLANK instrument
@@ -6353,7 +6480,7 @@ func _nb_on_texture_assign(quad: ClickableQuad, old_tex: Texture2D, new_tex: Tex
 		"col": _grid_coord(idx).x if idx >= 0 else -1,
 		"old_size": "%dx%d" % [old_tex.get_width(), old_tex.get_height()],
 		"new_size": "null" if new_tex == null else "%dx%d" % [new_tex.get_width(), new_tex.get_height()],
-		"nc_roll_dir": _nc_roll_dir, "swing": _swing_active,
+		"roll_dir": _roll_dir, "swing": _swing_active,
 	})
 
 
@@ -6382,7 +6509,7 @@ func _nb_note_evict(key: String, tex: Texture2D, via: String) -> void:
 	_nb_sync_footer()
 	_telemetry_record("evict_bound", {
 		"key": key, "via": via,
-		"nc_roll_dir": _nc_roll_dir, "swing": _swing_active,
+		"roll_dir": _roll_dir, "swing": _swing_active,
 	})
 
 
@@ -6464,7 +6591,7 @@ func _nb_apply_swap(idx: int, fkey: String, hit: Array) -> void:
 		"game": game.game_id, "path": _face_path_memoized(game), "col": _grid_coord(idx).x,
 		"shot_origin": game.shot_origin() if game.is_shot_path(_face_path_memoized(game)) else "",
 		"centre_col": _grid_coord(_centre_index).x if _centre_index >= 0 else -1,
-		"nc_roll_dir": _nc_roll_dir, "swing": _swing_active,
+		"roll_dir": _roll_dir, "swing": _swing_active,
 		"cost_ms": 0.0, "branch": "facecache", "load_ms": 0.0, "render_ms": 0.0,
 		"cache": "hit", "via": "enqueue",
 	})
@@ -6749,7 +6876,7 @@ func _fill_window_faces_sync(gen: int) -> void:
 			"shot_origin": _visible_games[idx].shot_origin() if _visible_games[idx].is_shot_path(_face_path_memoized(_visible_games[idx])) else "",
 			"centre_col": _grid_coord(_centre_index).x if _centre_index >= 0 else -1,
 			"gait": "stepped",
-		"nc_roll_dir": _nc_roll_dir, "swing": _swing_active,
+		"roll_dir": _roll_dir, "swing": _swing_active,
 			"cost_ms": float(Time.get_ticks_usec() - tel_apply_t0) / 1000.0,
 			"branch": _art_apply_branch, "load_ms": _art_apply_load_ms, "render_ms": _art_apply_render_ms,
 			"cache": "hit" if _art_apply_branch == "facecache" else ("standing" if _art_apply_branch == "standing" else "render"), ## FACECACHE
@@ -6821,7 +6948,7 @@ func _on_window_fill_drained(gen: int) -> void:
 		art_prefetch_requested.emit(near)
 		var tel_rec: Dictionary = {
 			"col": _grid_coord(_centre_index).x if _centre_index >= 0 else -1,
-			"nc_roll_dir": _nc_roll_dir, "games": near.size(),
+			"roll_dir": _roll_dir, "games": near.size(),
 			"first": (near[0] as GameEntry).game_id,
 			"emit_ms": float(Time.get_ticks_usec() - tel_drain_t0) / 1000.0,
 			"ask_ms": float(ArtWarmer.last_ask.get("ask_ms", -1.0)),
@@ -7008,7 +7135,7 @@ func _art_pipe_enqueue_window() -> void:
 	var tel_faces_ms: float = float(Time.get_ticks_usec() - tel_filter_done) / 1000.0
 	var tel_rec: Dictionary = {
 		"col": _grid_coord(_centre_index).x if _centre_index >= 0 else -1,
-		"nc_roll_dir": _nc_roll_dir,
+		"roll_dir": _roll_dir,
 		"swing": _swing_active,
 		"needy": needy.size(),
 		"enqueue_swaps": nb_swapped, ## NEVERBLANK: faces bound synchronously at this enqueue
@@ -7062,7 +7189,7 @@ func _art_pipe_dispatch_one(path: String) -> void:
 			start_pump = true
 	_art_decode_mutex.unlock()
 	if not known:
-		_art_event("decode_queue", {"path": path, "col": _grid_coord(_centre_index).x if _centre_index >= 0 else -1, "nc_roll_dir": _nc_roll_dir})
+		_art_event("decode_queue", {"path": path, "col": _grid_coord(_centre_index).x if _centre_index >= 0 else -1, "roll_dir": _roll_dir})
 	if start_pump:
 		WorkerThreadPool.add_task(Callable(self, "_art_decode_pump"))
 
@@ -7375,7 +7502,7 @@ func _art_pipe_pass() -> void:
 				"game": _visible_games[idx].game_id, "path": path, "col": cc,
 				"shot_origin": _visible_games[idx].shot_origin() if _visible_games[idx].is_shot_path(path) else "",
 				"centre_col": _grid_coord(_centre_index).x if _centre_index >= 0 else -1,
-				"nc_roll_dir": _nc_roll_dir, "swing": _swing_active,
+				"roll_dir": _roll_dir, "swing": _swing_active,
 				"cost_ms": float(Time.get_ticks_usec() - tel_apply_t0) / 1000.0,
 				"branch": _art_apply_branch, "load_ms": _art_apply_load_ms, "render_ms": _art_apply_render_ms,
 				"cache": "hit" if was_swap else ("standing" if _art_apply_branch == "standing" else "render"), ## FACECACHE: hit = swap, render = a composed render, standing = already wearing it
@@ -7783,7 +7910,7 @@ func _fill_one_face(idx: int, gen: int) -> void:
 		_art_event("fill_direct", {
 			"game": _visible_games[idx].game_id, "col": _grid_coord(idx).x,
 			"gait": "stepped",
-		"nc_roll_dir": _nc_roll_dir, "swing": _swing_active,
+		"roll_dir": _roll_dir, "swing": _swing_active,
 		})
 	if idx < 0 or idx >= _panels.size():
 		return
@@ -8172,7 +8299,7 @@ func _heal_panel_faces() -> void:
 		_art_event("heal", {
 			"col": _grid_coord(_centre_index).x if _centre_index >= 0 else -1,
 			"gait": "stepped",
-		"nc_roll_dir": _nc_roll_dir, "swing": _swing_active,
+		"roll_dir": _roll_dir, "swing": _swing_active,
 			"needs_pass": needs_pass, "cost_ms": tel_heal_ms,
 			"mismatch": tel_mismatch, "unreal": tel_unreal,
 		})
@@ -8916,6 +9043,8 @@ func _refresh_focusables() -> void:
 			_focusables.append(_setup_panel_wovp_test_btn)
 		if _setup_panel_stars_btn != null:
 			_focusables.append(_setup_panel_stars_btn)
+		if _setup_panel_motion_btn != null:
+			_focusables.append(_setup_panel_motion_btn)
 		if _setup_panel_ipdb_btn != null:
 			_focusables.append(_setup_panel_ipdb_btn)
 		if _setup_panel_watcher_btn != null:
@@ -9011,7 +9140,7 @@ func _set_focused(q: ClickableQuad) -> void:
 func _apply_setup_panel_button_dress() -> void:
 	for bq: ClickableQuad in [_setup_panel_scan_btn, _setup_panel_dl_btn,
 			_setup_panel_wovp_paste_btn, _setup_panel_wovp_test_btn,
-			_setup_panel_stars_btn,
+			_setup_panel_stars_btn, _setup_panel_motion_btn,
 			_setup_panel_ipdb_btn, _setup_panel_back_btn, _setup_panel_watcher_btn,
 			_setup_panel_arrows_btn, _setup_panel_vrsticks_btn]:
 		if bq == null:
@@ -9075,6 +9204,8 @@ func _refresh_quad_states() -> void:
 		all.append(_setup_panel_wovp_test_btn)
 	if _setup_panel_stars_btn != null:
 		all.append(_setup_panel_stars_btn)
+	if _setup_panel_motion_btn != null:
+		all.append(_setup_panel_motion_btn)
 	if _setup_panel_ipdb_btn != null:
 		all.append(_setup_panel_ipdb_btn)
 	if _setup_panel_watcher_btn != null:
@@ -9110,7 +9241,7 @@ func _refresh_quad_states() -> void:
 	# column) - a slow one names itself.
 	var tel_q_ms: float = float(Time.get_ticks_usec() - tel_q_t0) / 1000.0
 	if tel_q_ms >= 4.0:
-		_art_event("seg", {"seg": "quad_states", "cost_ms": tel_q_ms, "quads": all.size(), "col": _grid_coord(_centre_index).x if _centre_index >= 0 else -1, "nc_roll_dir": _nc_roll_dir})
+		_art_event("seg", {"seg": "quad_states", "cost_ms": tel_q_ms, "quads": all.size(), "col": _grid_coord(_centre_index).x if _centre_index >= 0 else -1, "roll_dir": _roll_dir})
 
 
 func _on_hover_changed(_quad: ClickableQuad) -> void:
@@ -9155,15 +9286,33 @@ func _follow_centre(delta: float = 0.0) -> void:
 	if not _edge_scroll_enabled():
 		_pointer_edge_scroll.reset()
 		_pointer_follow_focus = _focused
+		_edge_hold_dir = 0
+		_edge_hold_count = 0
 		return
-	if _nc_roll_dir != 0:
-		# While the NC seam's roll stands (debug only), its
-		# own drive owns the centre; the follow resumes the
-		# frame the roll ends.
+	if _roll_dir != 0:
+		# FIX163: while the production roll stands, its own
+		# drive owns the centre and the focus (both ride the
+		# drum's yaw - see _roll_follow). The follow keeps two
+		# duties here: feed the edge observer, so an
+		# edge-armed roll sees its release the frame it
+		# happens, and keep the follow sync honest, so the
+		# frame the roll ends is a no-op. (The retired seam
+		# froze this sync while its roll stood, and the
+		# deferred focus-change below re-seated the drum on
+		# the arm-time focus - the FIX163 step-0 conviction:
+		# the snap-back, and the loop at the shelf's end.)
+		var roll_left: int = _edge_scroll_target(-1)
+		var roll_right: int = _edge_scroll_target(1)
+		_pointer_edge_scroll.observe(_edge_pointer_samples(), roll_left >= 0, roll_right >= 0, delta, true)
+		_pointer_follow_focus = _focused
+		if _roll_source == 2 and _pointer_edge_scroll.held_direction() != _roll_dir:
+			_end_roll() ## the edge hold that armed this roll has left its direction
 		return
 	if _focused != _pointer_follow_focus:
 		_pointer_follow_focus = _focused
 		_pointer_edge_scroll.reset()
+		_edge_hold_dir = 0
+		_edge_hold_count = 0
 		var focused_panel: ClickableQuad = _panel_for(_focused)
 		if focused_panel != null:
 			var focused_index: int = _panels.find(focused_panel)
@@ -9175,10 +9324,32 @@ func _follow_centre(delta: float = 0.0) -> void:
 	var right: int = _edge_scroll_target(1)
 	var direction: int = _pointer_edge_scroll.observe(_edge_pointer_samples(), left >= 0, right >= 0, delta,
 		_swing_active or page_slide_active() or _step_rest_timer > 0.0)
+	# FIX163: the edge hold's bookkeeping - the observer's
+	# held direction lapsing ends the hold; an emission in a
+	# new direction restarts its count.
+	if _pointer_edge_scroll.held_direction() == 0:
+		_edge_hold_dir = 0
+		_edge_hold_count = 0
 	if direction != 0:
 		var target: int = left if direction < 0 else right
 		_telemetry_record("pointer_edge_step", {"from_index": _centre_index, "to_index": target, "direction": direction})
+		if direction == _edge_hold_dir:
+			_edge_hold_count += 1
+		else:
+			_edge_hold_dir = direction
+			_edge_hold_count = 1
 		_set_centre(target)
+		if _wall_motion_mode == "smooth" and _edge_hold_count >= 2 and not _tournament \
+				and _roll_context_stands():
+			# FIX163: the edge hold's second emitted step arms
+			# the roll (the stick poll's arming shape) - the
+			# step just taken is the arm step, the roll owns
+			# the travel from here, and the roll branch above
+			# watches the hold's direction for its release.
+			# (_set_centre cleared the roll var at its door;
+			# the arm lands after it.)
+			_roll_dir = direction
+			_roll_source = 2
 
 
 func _edge_scroll_enabled() -> bool:
@@ -9192,7 +9363,7 @@ func _update_scroll_arrows() -> void:
 		# gate stands here, the one choke point, so off means no
 		# chevron anywhere, in either room, in any state. Edge
 		# scrolling itself never consults this flag.
-		var enabled: bool = _edge_arrows and _edge_scroll_enabled() and _nc_roll_dir == 0
+		var enabled: bool = _edge_arrows and _edge_scroll_enabled() and _roll_dir == 0
 		_scroll_arrows.set_available(enabled and _edge_scroll_target(-1) >= 0, enabled and _edge_scroll_target(1) >= 0)
 
 
@@ -9385,7 +9556,7 @@ func _update_pop(delta: float) -> void:
 	# segments where they are separately convicted).
 	var tel_pop_ms: float = float(Time.get_ticks_usec() - tel_pop_t0) / 1000.0
 	if tel_pop_ms >= 8.0:
-		_art_event("seg", {"seg": "update_pop", "cost_ms": tel_pop_ms, "col": _grid_coord(_centre_index).x if _centre_index >= 0 else -1, "nc_roll_dir": _nc_roll_dir})
+		_art_event("seg", {"seg": "update_pop", "cost_ms": tel_pop_ms, "col": _grid_coord(_centre_index).x if _centre_index >= 0 else -1, "roll_dir": _roll_dir})
 
 
 ## The machined strip's lift (GRADFIX14 item 1), driven
@@ -9954,6 +10125,13 @@ func _activate(quad: ClickableQuad) -> void:
 				var next: String = modes[(modes.find(_starfield_mode) + 1) % modes.size()]
 				set_starfield_mode(next)
 				display_settings_changed.emit()
+				_request_setup_panel_render(true)
+			"setup_setting_wall_motion":
+				quad.pulse()
+				var next_mode: String = "stepped" if _wall_motion_mode == "smooth" else "smooth"
+				set_wall_motion_mode(next_mode)
+				set_setup_panel_message("Wall motion: the wall will roll smoothly on a held stick - saving..." if next_mode == "smooth" else "Wall motion: the wall will step one card at a time - saving...")
+				wall_motion_toggled.emit(next_mode)
 				_request_setup_panel_render(true)
 			"setup_setting_pinemhi_watcher":
 				quad.pulse()
@@ -11392,6 +11570,10 @@ func setup_panel_stars_quad() -> ClickableQuad:
 	return _setup_panel_stars_btn
 
 
+func setup_panel_motion_quad() -> ClickableQuad:
+	return _setup_panel_motion_btn
+
+
 func setup_panel_ipdb_quad() -> ClickableQuad:
 	return _setup_panel_ipdb_btn
 
@@ -11630,10 +11812,22 @@ func _build_setup_panel() -> void:
 	# config coerces every value to it - so the button's
 	# press only ever re-affirmed the one mode, a control
 	# that could not change anything.
+	# FIX163: the gait is real again, and WALL MOTION comes
+	# home to this row (its GRADFIX10 seat): the panel's
+	# stack has no eighth row - FIX160 left the lowest
+	# button ~4.2 degrees above the numbers line against
+	# the PANELFIT 3-degree clearance law, and an eighth
+	# row at any non-overlapping pitch lands below it - so
+	# STARS and WALL MOTION share the row again, two
+	# half-width dials, the panel's own two-column grammar.
 	_setup_panel_stars_btn = ClickableQuad.new()
-	_setup_panel_stars_btn.setup("setup_setting_stars", "", placeholder, Vector2(2.01, 0.17))
-	_setup_panel_stars_btn.position = Vector3(0.0, -0.37, 0.0)
+	_setup_panel_stars_btn.setup("setup_setting_stars", "", placeholder, Vector2(0.98, 0.17))
+	_setup_panel_stars_btn.position = Vector3(-0.515, -0.37, 0.0)
 	_setup_panel.add_child(_setup_panel_stars_btn)
+	_setup_panel_motion_btn = ClickableQuad.new()
+	_setup_panel_motion_btn.setup("setup_setting_wall_motion", "", placeholder, Vector2(0.98, 0.17))
+	_setup_panel_motion_btn.position = Vector3(0.515, -0.37, 0.0)
+	_setup_panel.add_child(_setup_panel_motion_btn)
 	# The last two-column row (CARDBACK/IPDBFIX): RE-APPLY
 	# IPDB DATA shares it with BACK - the bundled snapshot's
 	# apply is Main's (the signal route, like SCAN), the
@@ -11688,7 +11882,7 @@ func _build_setup_panel() -> void:
 	# here, at build, for the lift to rise off.
 	for bq: ClickableQuad in [_setup_panel_scan_btn, _setup_panel_dl_btn,
 			_setup_panel_wovp_paste_btn, _setup_panel_wovp_test_btn,
-			_setup_panel_stars_btn,
+			_setup_panel_stars_btn, _setup_panel_motion_btn,
 			_setup_panel_ipdb_btn, _setup_panel_back_btn, _setup_panel_watcher_btn,
 			_setup_panel_arrows_btn, _setup_panel_vrsticks_btn]:
 		bq.suppress_frame = true
@@ -11754,7 +11948,8 @@ func _fill_setup_panel_textures(gen: int) -> void:
 		[_setup_panel_dl_btn, "DOWNLOADING..." if dl_busy else "DOWNLOAD VPS DATABASE", dl_busy, Vector2i(672, 116)],
 		[_setup_panel_wovp_paste_btn, "PASTE KEY", false, Vector2i(672, 116)],
 		[_setup_panel_wovp_test_btn, "TEST KEY", false, Vector2i(672, 116)],
-		[_setup_panel_stars_btn, "STARS: " + _starfield_mode.to_upper(), false, Vector2i(1372, 116)],
+		[_setup_panel_stars_btn, "STARS: " + _starfield_mode.to_upper(), false, Vector2i(672, 116)],
+		[_setup_panel_motion_btn, "WALL MOTION: " + _wall_motion_mode.to_upper(), false, Vector2i(672, 116)],
 		[_setup_panel_ipdb_btn, "RE-APPLY IPDB DATA", false, Vector2i(672, 116)],
 		[_setup_panel_back_btn, "BACK", true, Vector2i(672, 116)],
 		[_setup_panel_watcher_btn, "PINEMHI WATCHER: " + ("ON" if _pinemhi_manage_watcher else "OFF"), false, Vector2i(1372, 116)],
@@ -13780,7 +13975,7 @@ func _process(delta: float) -> void:
 		if wall_ready and _warmup_frames > 90:
 			_warmup_quad.queue_free()
 			_warmup_quad = null
-	var telemetry_motion_was_active: bool = _swing_active or _nc_roll_dir != 0 or absf(_swing_vel) > 0.0001
+	var telemetry_motion_was_active: bool = _swing_active or _roll_dir != 0 or absf(_swing_vel) > 0.0001
 	var telemetry_applied_yaw_before: float = _wall.rotation.y if _wall != null else _drum_yaw
 	_update_background(delta) ## the starfield drift (GRADFIX4 item 5d) - its own beat, ungated
 	_rb_update() ## SUBMITPANEL: the submit read-back's poll clock - asks Main for the next board fetch when one falls due
@@ -13804,7 +13999,7 @@ func _process(delta: float) -> void:
 	# the frame began or still is when its swing update has
 	# run - target, actual and applied yaw, velocity, and
 	# the driver state that produced them.
-	if _scroll_telemetry_started and visible and (telemetry_motion_was_active or _swing_active or _nc_roll_dir != 0 \
+	if _scroll_telemetry_started and visible and (telemetry_motion_was_active or _swing_active or _roll_dir != 0 \
 			or absf(_swing_vel) > 0.0001 or absf((_wall.rotation.y if _wall != null else _drum_yaw) - telemetry_applied_yaw_before) > 0.0000001):
 		var frame_fields: Dictionary = _telemetry_context()
 		frame_fields["engine_frame"] = Engine.get_process_frames()
@@ -13821,11 +14016,11 @@ func _process(delta: float) -> void:
 	# address.
 	var tel_proc_a_ms: float = float(Time.get_ticks_usec() - tel_proc_t0) / 1000.0
 	if tel_proc_a_ms >= 10.0:
-		_art_event("seg", {"seg": "process_motion", "cost_ms": tel_proc_a_ms, "col": _grid_coord(_centre_index).x if _centre_index >= 0 else -1, "nc_roll_dir": _nc_roll_dir})
+		_art_event("seg", {"seg": "process_motion", "cost_ms": tel_proc_a_ms, "col": _grid_coord(_centre_index).x if _centre_index >= 0 else -1, "roll_dir": _roll_dir})
 	# OPTIMIZE standing-cost audit: accumulate at-rest time
 	# (observation only). Rest = no swing, no pop motion in
 	# flight, no power cascade, no pipeline pass.
-	var sc_resting: bool = not _swing_active and _nc_roll_dir == 0 and _power_phase != 1 and not _art_pipe_busy
+	var sc_resting: bool = not _swing_active and _roll_dir == 0 and _power_phase != 1 and not _art_pipe_busy
 	if sc_resting:
 		if _sc_rest_since == 0:
 			_sc_rest_since = Time.get_ticks_msec()
@@ -13849,7 +14044,7 @@ func _process(delta: float) -> void:
 		_nb_nc_pending = nb_still
 	var deaf: bool = _launching_game_id != ""
 	var telemetry_cooldown_before: float = _joy_cooldown ## scroll telemetry: the poll's before (read-only)
-	var telemetry_roll_before_poll: int = _nc_roll_dir ## scroll telemetry: the NC roll state as this poll began (read-only)
+	var telemetry_roll_before_poll: int = _roll_dir ## scroll telemetry: the roll state as this poll began (read-only)
 	_joy_cooldown = maxf(0.0, _joy_cooldown - delta)
 	_step_rest_timer = maxf(0.0, _step_rest_timer - delta)
 	var ax: float = Input.get_joy_axis(0, JOY_AXIS_LEFT_X)
@@ -13892,34 +14087,37 @@ func _process(delta: float) -> void:
 			dir = Vector2(0.0, -1.0)
 		elif Input.is_joy_button_pressed(0, JOY_BUTTON_DPAD_DOWN):
 			dir = Vector2(0.0, 1.0)
-	# The NC roll's context law (debug_opt_nc="smoothcruise"
-	# only; production never rolls): the roll stands only
-	# while its world stands - the plain library wall, no
-	# panel or placard up, no load wait, a card focused.
-	# Anything else ends it, and the stepped landing settles
-	# the drum at the roll's standing target.
-	if _nc_roll_dir != 0 and (_mode != "wall" or _tournament or _placard_up or _decl_up or _setup_panel_up \
-			or deaf or _focused == null or _panels.find(_focused) < 0):
-		_nc_roll_dir = 0
+	# FIX163: the roll's context law - the roll stands only
+	# while its world stands (see _roll_context_stands);
+	# anything else ends it through the one exit door, which
+	# settles the drum at its nearest column.
+	if _roll_dir != 0 and not _roll_context_stands():
+		_end_roll()
 	# The hold bookkeeping: the poll counts the discrete
 	# steps of ONE continuous hold (same direction, stick
-	# never released). OPTIMIZE: every step of a hold is a
-	# discrete _move_focus step at the repeat cadence - a
-	# hold is a train of steps, and no step ever arms a
-	# cruise. (The count survives for ONE reason: the
-	# debug_opt_nc="smoothcruise" seam arms its roll on the
-	# hold's second same-direction step.) A release or a
-	# direction change ends the hold and the seam's roll.
+	# never released). In the STEPPED gait every step of a
+	# hold is a discrete _move_focus step at the repeat
+	# cadence - a hold is a train of steps. In the SMOOTH
+	# gait the count arms the production roll on the hold's
+	# second same-direction step (the branch below). A
+	# release or a direction change ends the hold - and the
+	# roll with it, through _end_roll (settle-near).
 	if dir == Vector2.ZERO:
-		_nc_roll_dir = 0
+		if _roll_dir != 0:
+			_end_roll() ## FIX163: a release settles the roll at the drum's nearest column (never a bare clear - that was the snap-back's other half)
 		_joy_hold_dir = Vector2.ZERO
 		_joy_hold_steps = 0
+		_joy_hold_msec = 0
 		_joy_step_queued = Vector2.ZERO ## a queued hold-repeat dies with the hold
 	elif dir != _joy_hold_dir:
-		_nc_roll_dir = 0
+		if _roll_dir != 0:
+			_end_roll() ## FIX163: a direction change settles the roll first; the new direction's steps proceed below
 		_joy_hold_dir = dir
 		_joy_hold_steps = 0
+		_joy_hold_msec = 0
 		_joy_step_queued = Vector2.ZERO ## and with a direction change
+	elif dir != Vector2.ZERO:
+		_joy_hold_msec += int(delta * 1000.0) ## FIX163: the hold ages only while the same direction stands
 	# Scroll telemetry (observation only): this poll's step
 	# decision, named as the branches below take it. The
 	# locals are written by the branches and read only by
@@ -13932,22 +14130,27 @@ func _process(delta: float) -> void:
 	if dir != Vector2.ZERO and _joy_cooldown <= 0.0:
 		var next_cooldown: float = 0.24 ## OPTIMIZE finish: a queue-wait re-checks sooner (assigned at the block's foot)
 		if not deaf:
-			if _nc_roll_dir != 0:
+			if _roll_dir != 0:
 				telemetry_decision = "none_discrete_step"
-				telemetry_decision_source = "nc_roll"
-				telemetry_decision_reason = "nc_roll_owns_hold_travel"
-				pass ## the NC seam's roll IS this hold's travel: no discrete step fires under it
-			elif debug_opt_nc == "smoothcruise" and _joy_hold_steps >= 1 and absf(dir.x) > 0.5 \
-					and _mode == "wall" and not _tournament and not _placard_up and not _setup_panel_up \
-					and _focused != null and _panels.find(_focused) >= 0:
-				# NC seam only: the hold's second same-direction
-				# step arms the continuous roll instead of
-				# another discrete step - the deleted SMOOTH
-				# gait's held-cruise shape, by name.
-				telemetry_decision = "begin_nc_roll"
+				telemetry_decision_source = "roll"
+				telemetry_decision_reason = "roll_owns_hold_travel"
+				pass ## FIX163: the roll IS this hold's travel: no discrete step fires under it
+			elif _wall_motion_mode == "smooth" and _joy_hold_steps >= 1 and _joy_hold_msec >= 300 and absf(dir.x) > 0.5 \
+					and _roll_context_stands():
+				# FIX163: the SMOOTH gait - a deliberate hold
+				# (second same-direction step decision AND
+				# >= 300 ms standing: a tap whose release
+				# reaches the poll a frame late must never
+				# arm - the tap conviction in the smoothroll
+				# smoke) arms the production roll instead of
+				# another discrete step (the step still
+				# fires: focus steps once, then the roll
+				# drive takes focus and centre from the drum).
+				telemetry_decision = "begin_roll"
 				telemetry_decision_source = "hold_counter"
 				telemetry_decision_reason = "second_same_direction_step"
-				_nc_roll_dir = 1 if dir.x > 0.0 else -1
+				_roll_dir = 1 if dir.x > 0.0 else -1
+				_roll_source = 1
 				_move_focus(dir)
 				_joy_hold_steps += 1
 			elif _joy_step_queued == dir and not _swing_active and _step_rest_timer <= 0.0:
@@ -14007,8 +14210,8 @@ func _process(delta: float) -> void:
 		poll_fields["repeat_cooldown_s"] = 0.24
 		poll_fields["hold_steps_before_decision"] = telemetry_hold_steps_before_decision
 		poll_fields["hold_steps_after"] = _joy_hold_steps
-		poll_fields["nc_roll_dir_before_poll"] = telemetry_roll_before_poll
-		poll_fields["nc_roll_dir_after_poll"] = _nc_roll_dir
+		poll_fields["roll_dir_before_poll"] = telemetry_roll_before_poll
+		poll_fields["roll_dir_after_poll"] = _roll_dir
 		poll_fields["deaf"] = deaf
 		_telemetry_record("poll", poll_fields)
 	var a_now: bool = Input.is_joy_button_pressed(0, JOY_BUTTON_A)
@@ -14141,7 +14344,7 @@ func _process(delta: float) -> void:
 	# the motion half was cheap.
 	var tel_proc_all_ms: float = float(Time.get_ticks_usec() - tel_proc_t0) / 1000.0
 	if tel_proc_all_ms >= 10.0:
-		_art_event("seg", {"seg": "process_all", "cost_ms": tel_proc_all_ms, "col": _grid_coord(_centre_index).x if _centre_index >= 0 else -1, "nc_roll_dir": _nc_roll_dir})
+		_art_event("seg", {"seg": "process_all", "cost_ms": tel_proc_all_ms, "col": _grid_coord(_centre_index).x if _centre_index >= 0 else -1, "roll_dir": _roll_dir})
 
 
 func _cycle_focus(step: int) -> void:

@@ -96,15 +96,19 @@ var pinemhi_manage_watcher: bool = false
 ## needs no second switch.
 var screenshots_folder: String = ""
 const STARFIELD_MODES: Array[String] = ["layered", "flat", "off"]
-## Wall travel gait (was the GRADFIX10 item 3 display dial):
-## the OPTIMIZE round closed the smooth-cruise saga by the
-## player's ruling - STEPPED is the only gait now. The key
-## stays in the file so configs written by ANY shipped build
-## keep loading, but every stored value coerces to "stepped"
-## on load (an old "smooth" included) and saves write
-## "stepped". The SETUP panel's WALL MOTION button is gone.
-var wall_motion_mode: String = "stepped" ## always "stepped" (OPTIMIZE)
-const WALL_MOTION_MODES: Array[String] = ["stepped"]
+## Wall travel gait (the GRADFIX10 item 3 display dial,
+## closed to one gait by the OPTIMIZE round, reopened by
+## FIX163 on the player's ruling): "smooth" rolls the wall
+## continuously on a held stick (the production roll driver
+## in room.gd), "stepped" is the discrete step train. The
+## key has stood in the file through every shipped build;
+## FIX163 makes it real again - the default is "smooth",
+## and a stored value outside WALL_MOTION_MODES resolves
+## to "smooth" on load and on save, never an error. The
+## dial stands on the in-room SETUP panel (WALL MOTION)
+## and on the desk's Advanced step (Smooth wall motion).
+var wall_motion_mode: String = "smooth" ## FIX163: the default gait is SMOOTH
+const WALL_MOTION_MODES: Array[String] = ["smooth", "stepped"]
 ## FIX122: the edge-scroll arrows toggle. The amber chevrons
 ## droscoe added at the wall's edges (1.1.11) mark which way the
 ## wall can scroll; the player hates them, so they are an option
@@ -252,10 +256,12 @@ func load_from_disk() -> bool:
 	vr_stick_scroll = bool(d.get("vr_stick_scroll", true))
 	screenshots_folder = str(d.get("screenshots_folder", ""))
 	update_feed_url = str(d.get("update_feed_url", ""))
-	# OPTIMIZE: any stored gait coerces to the one gait -
-	# a config written by a shipped build may carry "smooth"
-	# (the old default) and must load as "stepped", never error.
-	wall_motion_mode = "stepped"
+	# FIX163: the stored gait is honoured (a config written
+	# by a shipped build may carry either gait); anything
+	# else resolves to the SMOOTH default, never an error.
+	wall_motion_mode = str(d.get("wall_motion_mode", "smooth"))
+	if not WALL_MOTION_MODES.has(wall_motion_mode):
+		wall_motion_mode = "smooth"
 	table_folders.clear()
 	var folders: Variant = d.get("table_folders", [])
 	if folders is Array:
@@ -285,7 +291,8 @@ func save_to_disk() -> bool:
 	d["vr_stick_scroll"] = vr_stick_scroll
 	d["screenshots_folder"] = screenshots_folder
 	d["update_feed_url"] = update_feed_url
-	wall_motion_mode = "stepped" ## OPTIMIZE: saves write the one gait, whatever a caller left standing in the var
+	if not WALL_MOTION_MODES.has(wall_motion_mode):
+		wall_motion_mode = "smooth" ## FIX163: saves write a real gait, whatever a caller left standing in the var
 	d["wall_motion_mode"] = wall_motion_mode
 	var folders: Array = []
 	for f: String in table_folders:

@@ -608,7 +608,7 @@ var _smoke_snappybench: bool = false ## --pvlds-smoke-snappybench: the SNAPPY ro
 var _smoke_facecache: bool = false ## --pvlds-smoke-facecache: FACECACHE round - fast stick-tap chains across the full shelf TWICE at field cadence (~320 ms taps), sampling the DRAWN panes mid-chain; pass 1 may only miss never-rendered games with a first render in flight, pass 2 must never miss a cache-resident game and must serve re-entries as swaps, not renders. A favourite round-trip on the focused card sits between the passes. Under PVLDS_OPT_NC=nocache the room's cache never serves and the pass-2 census + counters legs fail by name
 var _smoke_compose: bool = false ## --pvlds-smoke-compose: COMPOSE-AHEAD round - boot on the landing fixture, print the render profile (TextureFactory probe split + residency + cache account), rest until the ahead span stands composed, single-step into it (the stepped-into column must arrive dressed), then tap-chain the full shelf at field cadence sampling every entered column's dress-at-arrival and dress latencies, chain back sampling for blank-after-dressed, and judge the landing census + the cache account (no eviction-forced re-renders on a shelf the raised cap covers). Under PVLDS_COMPOSE_NC=noahead the room never composes ahead and the rest/step/chain arrival legs fail by name
 var _smoke_identity: bool = false ## --pvlds-smoke-identity: IDENTITY round - seats each game of the wart's named set (the manifest at PVLDS_IDENTITY_MANIFEST) in the real room and judges it standing there: the recorded shot is the expected one (build-exact or inherited, donor build named), the face on the card is that shot's cache path, and the drawn pane is not black and tracks the source shot's luminance. A full-viewport grab per game lands in PVLDS_GRAB_DIR
-var _smoke_shaderface: bool = false ## --pvlds-smoke-shaderface: FIX162 round - the shader face's permanent invariant leg. Boots on the landing fixture with the GF16 probe on, rests (title-kind renders land, at rest), tap-chains the full shelf both ways at field cadence, then holds the stick (a held NC cruise under PVLDS_OPT_NC=smoothcruise), sampling the travel predicate every frame: no composer render of any kind may START while the drum travels, and no art-kind render may start anywhere in the drive. Closes with the mark census: every PINemHi register x favourite x PuP forced through the room's bind door on one art-dressed card, the shader uniforms + mark label read back each time
+var _smoke_shaderface: bool = false ## --pvlds-smoke-shaderface: FIX162 round - the shader face's permanent invariant leg. Boots on the landing fixture with the GF16 probe on, rests (title-kind renders land, at rest), tap-chains the full shelf both ways at field cadence, then holds the stick (in the runner's cruise mode the staged config's gait is SMOOTH, so the hold rides the production roll driver - FIX163's re-point of the retired NC cruise), sampling the travel predicate every frame: no composer render of any kind may START while the drum travels, and no art-kind render may start anywhere in the drive. Closes with the mark census: every PINemHi register x favourite x PuP forced through the room's bind door on one art-dressed card, the shader uniforms + mark label read back each time
 var _sf_phase: int = 0
 var _sf_failures: int = 0
 var _sf_deadline_msec: int = 0
@@ -632,6 +632,29 @@ var _sf_base_total: int = 0
 var _sf_base_gate: int = 0
 var _sf_hold_until_msec: int = 0
 var _sf_census_idx: int = -1
+var _smoke_smoothroll: bool = false ## --pvlds-smoke-smoothroll: FIX163 §4 - the production roll driver's permanent legs. Boots on the landing fixture with the staged config carrying NO wall_motion_mode key (the SMOOTH default must boot), then: a tap in smooth gait steps exactly one column and settles; roll-and-release at several shelf points settles within half a column of the release yaw on its nearest column; end stops at both ends (held into the end: settle ON the end column, centre sequence monotonic, no wrap); a stepped-gait hold never rolls; and the dial's room contract (set smooth/stepped/bogus). All drives go through the real stick poll (_input_feed_stick_x -> the Input axis the poll reads)
+var _sr_phase: int = 0
+var _sr_failures: int = 0
+var _sr_deadline_msec: int = 0
+var _sr_filter_forced: bool = false
+var _sr_settle_frames: int = 0
+var _sr_seated: bool = false
+var _sr_stick: float = 0.0
+var _sr_hold_until_msec: int = 0
+var _sr_tap_saw_roll: bool = false
+var _sr_leg: int = 0
+var _sr_dir: int = 1
+var _sr_hold_msec: int = 0
+var _sr_prev_col: int = -1
+var _sr_mono_bad: int = 0
+var _sr_max_col: int = -1
+var _sr_min_col: int = 1 << 30
+var _sr_release_yaw_deg: float = 0.0
+var _sr_release_centre_col: int = -1
+var _sr_captured: bool = false
+var _sr_roll_saw: bool = false
+var _sr_roll_never: bool = true
+var _sr_start_col: int = -1
 var _id_phase: int = 0
 var _id_manifest: Array = []
 var _id_manifest_loaded: bool = false
@@ -1076,6 +1099,8 @@ func _ready() -> void:
 		_smoke_compose = true
 	if user_args.has("--pvlds-smoke-shaderface"):
 		_smoke_shaderface = true
+	if user_args.has("--pvlds-smoke-smoothroll"):
+		_smoke_smoothroll = true
 	if user_args.has("--pvlds-smoke-identity"):
 		_smoke_identity = true
 	if user_args.has("--pvlds-smoke-phantom"):
@@ -1324,8 +1349,10 @@ func _ready() -> void:
 	# wall-alpha write-everything law.
 	RoomView.debug_gf17_nc = OS.get_environment("PVLDS_GF17_NC")
 	# The OPTIMIZE round's negative-control seam (one env
-	# var, five values - smoothcruise | costume | streamahead
-	# | oldradius | evictvis): each restores one piece of the
+	# var, four values - costume | streamahead
+	# | oldradius | evictvis; the fifth, smoothcruise,
+	# retired with FIX163 - the roll is production now):
+	# each restores one piece of the
 	# deleted machinery so the motion/landing smokes'
 	# "optimize:" legs fail by name. The room reads the value
 	# from its own static; "oldradius" is Main's half - like
@@ -1401,7 +1428,7 @@ func _ready() -> void:
 		_seeded_dummy = true
 		_seed_dummy_config()
 		configured = true
-	elif (_smoke_launch_game != "" or _smoke_lockout or _smoke_dpadexit or _smoke_nav or _smoke_input or _smoke_letters or _smoke_bootfocus or _smoke_cardback or _smoke_motion or _smoke_swingprobe or _smoke_landing or _smoke_facecache or _smoke_compose or _smoke_shaderface or _smoke_identity or _smoke_jumpbench or _smoke_snappybench or _shot_pop_prefix != "" or _shot_strip_prefix != "" or _shot_mimic_prefix != "" or _smoke_setup_panel or _smoke_scanwall or _shot_setup_panel_path != "" or _shot_panelfit_path != "" or _smoke_tournament or _smoke_roomsubmit or _smoke_submitnav or _smoke_return or _smoke_focusfix or _smoke_backstep or _smoke_pinemhi1 or _smoke_loading or _smoke_scoremark or _smoke_pinemhi2 or _smoke_starfield) and not configured:
+	elif (_smoke_launch_game != "" or _smoke_lockout or _smoke_dpadexit or _smoke_nav or _smoke_input or _smoke_letters or _smoke_bootfocus or _smoke_cardback or _smoke_motion or _smoke_swingprobe or _smoke_landing or _smoke_facecache or _smoke_compose or _smoke_shaderface or _smoke_smoothroll or _smoke_identity or _smoke_jumpbench or _smoke_snappybench or _shot_pop_prefix != "" or _shot_strip_prefix != "" or _shot_mimic_prefix != "" or _smoke_setup_panel or _smoke_scanwall or _shot_setup_panel_path != "" or _shot_panelfit_path != "" or _smoke_tournament or _smoke_roomsubmit or _smoke_submitnav or _smoke_return or _smoke_focusfix or _smoke_backstep or _smoke_pinemhi1 or _smoke_loading or _smoke_scoremark or _smoke_pinemhi2 or _smoke_starfield) and not configured:
 		# The smoke hook prefers a real installed config (its whole
 		# point is integrating against one); seeding is only the
 		# fallback. Seeding over a real config also breaks in exports,
@@ -1769,6 +1796,8 @@ func _process(_delta: float) -> void:
 		_drive_compose_smoke()
 	if _smoke_shaderface:
 		_drive_shaderface_smoke()
+	if _smoke_smoothroll:
+		_drive_smoothroll_smoke()
 	if _smoke_identity:
 		_drive_identity_smoke()
 	if _smoke_phantom:
@@ -2843,6 +2872,26 @@ func _on_room_vr_stick_scroll_toggled(on: bool) -> void:
 		_room.set_setup_panel_message("That VR sticks setting could NOT be saved - the config file is not writable, so the switch has been put back as it was.")
 
 
+## FIX163: the room SETUP panel's WALL MOTION dial - the
+## FIX160 terms exactly (flip + save, and a failed save
+## restores the config AND the dial, and says so on the
+## panel). The room already applied the gait live.
+func _on_room_wall_motion_toggled(mode: String) -> void:
+	if _config == null:
+		return
+	var previous: String = _config.wall_motion_mode
+	_config.wall_motion_mode = mode
+	if _config.save_to_disk():
+		if _room != null:
+			_room.set_setup_panel_message("Wall motion: the wall will roll smoothly on a held stick." if mode == "smooth" else "Wall motion: the wall will step one card at a time.")
+		_refresh_setup_panel_health()
+		return
+	_config.wall_motion_mode = previous
+	if _room != null:
+		_room.set_wall_motion_mode(previous)
+		_room.set_setup_panel_message("That wall motion setting could NOT be saved - the config file is not writable, so the switch has been put back as it was.")
+
+
 func _on_room_wovp_key_pasted(api_key: String) -> void:
 	if _config == null:
 		return
@@ -3211,6 +3260,7 @@ func _enter_room() -> void:
 		_room.pinemhi_watcher_toggled.connect(_on_room_pinemhi_watcher_toggled)
 		_room.edge_arrows_toggled.connect(_on_room_edge_arrows_toggled)
 		_room.vr_stick_scroll_toggled.connect(_on_room_vr_stick_scroll_toggled)
+		_room.wall_motion_toggled.connect(_on_room_wall_motion_toggled)
 		_room.wovp_submit_requested.connect(_on_room_wovp_submit_requested)
 		_room.wovp_key_test_requested.connect(_on_room_wovp_key_test)
 		_room.display_settings_changed.connect(_on_display_settings_changed)
@@ -5795,17 +5845,16 @@ func _setup_panel_surface_assertions() -> void:
 	_setup_panel_expect(_room.setup_panel_wovp_paste_quad() != null, "XR setup: the panel has PASTE KEY (the WoVP row)")
 	_setup_panel_expect(_room.setup_panel_wovp_test_quad() != null, "XR setup: the panel has TEST KEY (the WoVP row)")
 	_setup_panel_expect(_room.setup_panel_stars_quad() != null, "XR setup: the panel has STARS (the display dial row, the GRAD FIX round; the WING dial retired with the wing in GRADFIX6)")
-	# The OPTIMIZE round retired the WALL MOTION dial: the
-	# panel has NO wall-motion control (no focusable and no
-	# panel descendant carries the dial's action), the room's
-	# standing gait is STEPPED, and panel interaction (the
-	# surviving STARS dial, cycled a full turn so the panel is
-	# left as it was found) never moves the config off it.
-	# PANELFIT closes this leg's long stale run: the dial's
-	# retirement left a LABEL button standing on the panel
-	# (its press only re-affirmed STEPPED), so the census
-	# below failed on the standing build until PANELFIT
-	# removed the button outright.
+	_setup_panel_expect(_room.setup_panel_motion_quad() != null, "XR setup: the panel has WALL MOTION (FIX163: the gait dial, back on the STARS row)")
+	# FIX163 re-points the OPTIMIZE wall-motion legs at the
+	# dial's real contract (the OPTIMIZE form asserted the
+	# dial's ABSENCE and a STEPPED-only world): the panel HAS
+	# the dial, the room's standing gait is the config's
+	# (the staged config carries no key, so the SMOOTH
+	# default), a press flips room and config together, a
+	# second press flips them back (the panel is left as it
+	# was found), and the STARS dial's persistence route
+	# (cycled a full turn below) never moves the gait.
 	var wall_control_found: bool = false
 	for fq: Variant in _room._focusables:
 		var fquad: ClickableQuad = fq as ClickableQuad
@@ -5820,13 +5869,21 @@ func _setup_panel_surface_assertions() -> void:
 				wall_control_found = true
 			for ch: Node in nd.get_children():
 				stack.append(ch)
-	_setup_panel_expect(not wall_control_found,
-		"wall motion dial: the panel has NO wall-motion control (the dial retired in the OPTIMIZE round - STEPPED is the only gait)")
-	_setup_panel_expect(_room.wall_motion_mode() == "stepped",
-		"wall motion dial: the room's standing gait is STEPPED")
+	_setup_panel_expect(wall_control_found,
+		"wall motion dial: the panel HAS a wall-motion control (FIX163: the dial is back, on the STARS row)")
+	_setup_panel_expect(_room.wall_motion_mode() == "smooth",
+		"wall motion dial: the room's standing gait is SMOOTH (the default - the staged config carries no key)")
+	_setup_panel_expect(_config != null and _config.wall_motion_mode == "smooth",
+		"wall motion dial: the config reads SMOOTH at boot (no key staged)")
+	_room._activate(_room.setup_panel_motion_quad())
+	_setup_panel_expect(_room.wall_motion_mode() == "stepped" and _config != null and _config.wall_motion_mode == "stepped",
+		"wall motion dial: one press flips the room AND the config to STEPPED (live, persisted)")
+	_room._activate(_room.setup_panel_motion_quad())
+	_setup_panel_expect(_room.wall_motion_mode() == "smooth" and _config != null and _config.wall_motion_mode == "smooth",
+		"wall motion dial: a second press flips the room AND the config back to SMOOTH")
 	_room._activate(_room.setup_panel_stars_quad())
-	_setup_panel_expect(_config != null and _config.wall_motion_mode == "stepped",
-		"wall motion dial: the config still reads STEPPED after panel interaction")
+	_setup_panel_expect(_config != null and _config.wall_motion_mode == "smooth",
+		"wall motion dial: the config still reads SMOOTH after STARS panel interaction")
 	_room._activate(_room.setup_panel_stars_quad())
 	_room._activate(_room.setup_panel_stars_quad())
 	# FIX122: the EDGE ARROWS dial flips the config and the
@@ -14636,9 +14693,7 @@ func _finish_snappybench_smoke() -> void:
 ##     a step train, the room's per-frame art-apply account
 ##     never exceeds the cap in one frame.
 ## The OPTIMIZE negative controls ride PVLDS_OPT_NC (set in
-## _ready, before any room exists): smoothcruise restores
-## the continuous roll so the hold leg fails by name;
-## costume blanks faces during travel so the dressed leg
+## _ready, before any room exists): costume blanks faces during travel so the dressed leg
 ## fails by name; oldradius restores WALL_RADIUS 3.40 (Main
 ## applies it in _ready, the oldwall mechanism) so the
 ## radius leg fails by name; streamahead lifts the apply
@@ -14769,6 +14824,10 @@ func _drive_motion_smoke() -> void:
 					"optimize: single step settle: the step landed exactly on its column (final yaw error %.3f deg)" % float(stats20.get("final_err_deg", 999.0)))
 				# Arm the hold: seat the travel start at rest,
 				# then hold the stick on the real pad poll.
+				# FIX163 (brief §3): the hold trace is a STEPPED
+				# judgement - the gait is pinned explicitly here,
+				# never inherited from the config's default.
+				_room.set_wall_motion_mode("stepped")
 				var start_idx20: int = _motion_travel_start()
 				_room._set_centre(start_idx20, true)
 				_room._set_focused(_room._panels[start_idx20])
@@ -15093,43 +15152,60 @@ func _motion_store_trace(key: String) -> void:
 	print("MOTION TRACE RAW %s (y0 %.2f -> y1 %.2f):" % [key, _motion_tr_y0, _motion_tr_y1], raw)
 
 
-## The OPTIMIZE standing facts (motion phase 3): the gait
-## is STEPPED however it is set, the config coerces any
-## stored gait to STEPPED and persists it, and the wall
-## stands at the OPTIMIZE radius - in the room's static and
-## in the telemetry header the booted room wrote. Under
+## The gait + radius facts (motion phase 3). FIX163
+## re-points the OPTIMIZE coercion legs at the dial's real
+## contract: the room's setter honours both gaits (and the
+## driver IS the gait), an invalid value resolves to
+## SMOOTH, the config persists either gait across a
+## save/load cycle, a stored bogus value loads as SMOOTH,
+## and a config file with no key loads the SMOOTH default.
+## The leg leaves the room on STEPPED: this smoke's later
+## phases (single-step settle, the hold trace) are stepped
+## judgements and pin the gait explicitly (brief §3). The
+## radius half is unchanged: the wall stands at the
+## OPTIMIZE radius, in the room's static and in the
+## telemetry header the booted room wrote. Under
 ## PVLDS_OPT_NC=oldradius Main restored 3.40 before the room
 ## existed and the radius expects fail by this leg's name.
 func _opt_leg_config_and_radius() -> void:
 	_room.set_wall_motion_mode("smooth")
-	_motion_expect(_room.wall_motion_mode() == "stepped",
-		"optimize: gait coercion: set_wall_motion_mode(\"smooth\") leaves the standing gait STEPPED (got %s)" % _room.wall_motion_mode())
+	_motion_expect(_room.wall_motion_mode() == "smooth",
+		"fix163: gait dial: set_wall_motion_mode(\"smooth\") leaves the standing gait SMOOTH (got %s)" % _room.wall_motion_mode())
+	_motion_expect(_room.wall_driver_mode() == "smooth",
+		"fix163: gait dial: the wall driver follows the gait (got %s)" % _room.wall_driver_mode())
+	_room.set_wall_motion_mode("stepped")
+	_motion_expect(_room.wall_motion_mode() == "stepped" and _room.wall_driver_mode() == "stepped",
+		"fix163: gait dial: set_wall_motion_mode(\"stepped\") leaves the standing gait STEPPED, driver STEPPED (got %s/%s)" % [_room.wall_motion_mode(), _room.wall_driver_mode()])
 	_room.set_wall_motion_mode("bogus")
-	_motion_expect(_room.wall_motion_mode() == "stepped",
-		"optimize: gait coercion: an invalid mode coerces to STEPPED (got %s)" % _room.wall_motion_mode())
-	_motion_expect(_room.wall_driver_mode() == "stepped",
-		"optimize: gait coercion: the wall driver is the stepped driver (got %s)" % _room.wall_driver_mode())
+	_motion_expect(_room.wall_motion_mode() == "smooth",
+		"fix163: gait dial: an invalid mode resolves to SMOOTH (got %s)" % _room.wall_motion_mode())
+	_room.set_wall_motion_mode("stepped") ## the smoke's later phases are stepped judgements (pinned again at the hold's arm)
 	if _config != null:
-		# Save writes STEPPED even when a caller left the old
-		# gait standing in the var.
-		_config.wall_motion_mode = "smooth"
+		# Persistence across a save/load cycle, both gaits.
+		_config.wall_motion_mode = "stepped"
 		_config.save_to_disk()
 		var saved: PvldsConfig = PvldsConfig.new()
 		var ok_saved: bool = saved.load_from_disk()
 		_motion_expect(ok_saved and saved.wall_motion_mode == "stepped",
-			"optimize: gait coercion: a save writes STEPPED to the config file")
-		# A config file carrying the old SMOOTH gait (a
-		# shipped build's file) loads as STEPPED, no error.
+			"fix163: gait dial: a save persists STEPPED through a load (got %s)" % (saved.wall_motion_mode if ok_saved else "load failed"))
+		_config.wall_motion_mode = "smooth"
+		_config.save_to_disk()
+		var saved2: PvldsConfig = PvldsConfig.new()
+		var ok_saved2: bool = saved2.load_from_disk()
+		_motion_expect(ok_saved2 and saved2.wall_motion_mode == "smooth",
+			"fix163: gait dial: a save persists SMOOTH through a load (got %s)" % (saved2.wall_motion_mode if ok_saved2 else "load failed"))
+		# A config file carrying a bogus gait loads as
+		# SMOOTH, no error.
 		var cfg_path: String = PvldsConfig.save_path()
 		var wf: FileAccess = FileAccess.open(cfg_path, FileAccess.WRITE)
 		if wf != null:
-			wf.store_string(JSON.stringify({"wall_motion_mode": "smooth"}))
+			wf.store_string(JSON.stringify({"wall_motion_mode": "bogus"}))
 			wf.close()
 		var reloaded: PvldsConfig = PvldsConfig.new()
 		var ok: bool = reloaded.load_from_disk()
-		_motion_expect(ok and reloaded.wall_motion_mode == "stepped",
-			"optimize: gait coercion: a config file carrying the old SMOOTH gait loads as STEPPED")
-		_config.wall_motion_mode = "stepped"
+		_motion_expect(ok and reloaded.wall_motion_mode == "smooth",
+			"fix163: gait dial: a config file carrying a bogus gait loads as SMOOTH")
+		_config.wall_motion_mode = "smooth"
 		_config.save_to_disk()
 	_motion_expect(absf(RoomView.WALL_RADIUS - 3.60) < 0.001,
 		"optimize: radius: RoomView.WALL_RADIUS is 3.60 (got %.2f)" % RoomView.WALL_RADIUS)
@@ -15159,10 +15235,13 @@ func _opt_telemetry_header() -> Dictionary:
 ## samples) BETWEEN steps, and no continuous moving run
 ## longer than one step's travel - and every mid-step face
 ## sample must have found a real face on every drawn card.
-## Under PVLDS_OPT_NC=smoothcruise the hold rolls
-## continuously (one long moving run, no plateaus) and the
-## hold leg fails by name; under PVLDS_OPT_NC=costume the
-## dressed leg's counter fails by its own name.
+## The trace is a STEPPED judgement: the smoke pins the
+## gait to stepped before the hold (FIX163 brief §3 - the
+## retired PVLDS_OPT_NC=smoothcruise seam that used to make
+## this leg fail by name is gone; under gait SMOOTH the
+## same hold rolls, and the smoothroll smoke judges that
+## trace instead). Under PVLDS_OPT_NC=costume the dressed
+## leg's counter fails by its own name.
 func _opt_judge_hold() -> void:
 	var trace: Array = _opt_hold_trace
 	var eps: float = 0.02
@@ -17272,13 +17351,382 @@ func _sf_chain_step() -> bool:
 	return false
 
 
+func _sr_expect(cond: bool, label: String) -> void:
+	if cond:
+		print("  ok - smoothroll smoke: ", label)
+	else:
+		_sr_failures += 1
+		printerr("  FAIL - smoothroll smoke: ", label)
+
+
+func _sr_finish() -> void:
+	if _sr_failures == 0:
+		print("PVLDS SMOOTHROLL SMOKE: PASS")
+		get_tree().quit(0)
+	else:
+		printerr("PVLDS SMOOTHROLL SMOKE: FAIL (%d)" % _sr_failures)
+		get_tree().quit(1)
+
+
+func _sr_centre_col() -> int:
+	return _room._grid_coord(_room.centre_index()).x
+
+
+## Seat the room on a column (snap + focus), the smokes'
+## standing shape.
+func _sr_seat(col: int) -> bool:
+	var mid_row: int = _room._grid_coord(_room._panels.size() / 2).y
+	for i: int in range(_room._panels.size()):
+		if _room._grid_coord(i).x == col and _room._grid_coord(i).y == mid_row:
+			_room._set_centre(i, true)
+			_room._set_focused(_room._panels[i])
+			return true
+	return false
+
+
+## One monotonicity sample of the standing drive: the
+## centre may only move with the drive's direction (or
+## stand), and a standing roll is noted.
+func _sr_sample() -> void:
+	var col: int = _sr_centre_col()
+	if _sr_prev_col >= 0:
+		if (_sr_dir > 0 and col < _sr_prev_col) or (_sr_dir < 0 and col > _sr_prev_col):
+			_sr_mono_bad += 1
+	_sr_prev_col = col
+	_sr_max_col = maxi(_sr_max_col, col)
+	_sr_min_col = mini(_sr_min_col, col)
+	if _room._roll_dir != 0:
+		_sr_roll_saw = true
+
+
+func _sr_begin_drive(seat_col: int, dir: int, hold_msec: int) -> void:
+	_sr_dir = dir
+	_sr_hold_msec = hold_msec
+	_sr_prev_col = -1
+	_sr_mono_bad = 0
+	_sr_max_col = -1
+	_sr_min_col = 1 << 30
+	_sr_roll_saw = false
+	_sr_captured = false
+	_sr_seated = false
+	_sr_settle_frames = 0
+	_sr_start_col = seat_col
+	_sr_deadline_msec = Time.get_ticks_msec() + 180000
+
+
+## --pvlds-smoke-smoothroll (FIX163 §4): the production
+## roll driver's permanent legs, driven through the real
+## stick poll on the landing fixture. See the _smoke_
+## smoothroll var for the leg list.
+func _drive_smoothroll_smoke() -> void:
+	match _sr_phase:
+		0:
+			# Boot, force the whole-shelf filter, seat at
+			# column 2, settle. The staged config carries no
+			# wall_motion_mode key: the SMOOTH default must
+			# be the standing gait.
+			if _room == null or not _room.visible or not _room.wall_ready or _scan_active:
+				if _sr_deadline_msec == 0:
+					_sr_deadline_msec = Time.get_ticks_msec() + 360000
+				elif Time.get_ticks_msec() > _sr_deadline_msec:
+					_sr_expect(false, "smoothroll: the room never came up (scan never settled)")
+					_sr_finish()
+				return
+			if not _sr_filter_forced:
+				_sr_filter_forced = true
+				_room._handle_rail("filter:all")
+				return
+			Input.warp_mouse(Vector2(512.0, 764.0))
+			if _room._columns < 40:
+				_sr_expect(false, "smoothroll: the fixture shelf holds %d columns (the roll legs need at least 40)" % _room._columns)
+				_sr_finish()
+				return
+			_sr_expect(_room.wall_motion_mode() == "smooth",
+				"smoothroll: the room boots on the SMOOTH default (no gait key staged; got %s)" % _room.wall_motion_mode())
+			if not _sr_seat(10):
+				_sr_expect(false, "smoothroll: no column-10 seat for the tap leg")
+				_sr_finish()
+				return
+			if not _room.swing_active() and not _room.page_slide_active():
+				_sr_settle_frames += 1
+			else:
+				_sr_settle_frames = 0
+			if _sr_settle_frames >= 5:
+				_sr_settle_frames = 0
+				_sr_tap_saw_roll = false
+				_sr_phase = 1
+				_sr_deadline_msec = Time.get_ticks_msec() + 60000
+				print("smoothroll smoke: shelf up (%d columns), tap leg from column 10" % _room._columns)
+		1:
+			# The tap (leg 3): closed-loop - hold until the
+			# room registers the step, release at once (the
+			# shaderface chain's tap shape). The release
+			# lands before the poll's second step decision,
+			# so the roll must never arm.
+			if _sr_stick == 0.0:
+				_input_feed_stick_x(1.0)
+				_sr_stick = 1.0
+				_sr_hold_until_msec = Time.get_ticks_msec() + 1500
+				return
+			if _room._roll_dir != 0:
+				_sr_tap_saw_roll = true
+			if _room.swing_active() or Time.get_ticks_msec() >= _sr_hold_until_msec:
+				_input_feed_stick_x(0.0)
+				_sr_stick = 0.0
+				_sr_phase = 2
+				_sr_settle_frames = 0
+				_sr_deadline_msec = Time.get_ticks_msec() + 60000
+				return
+			if Time.get_ticks_msec() > _sr_deadline_msec:
+				_sr_expect(false, "smoothroll: the tap never registered")
+				_sr_finish()
+		2:
+			if not _room.swing_active() and not _room.page_slide_active():
+				_sr_settle_frames += 1
+			else:
+				_sr_settle_frames = 0
+			if _sr_settle_frames >= 10:
+				_sr_expect(_sr_centre_col() == 11,
+					"smoothroll tap: one tap in smooth gait steps exactly one column (10 -> %d)" % _sr_centre_col())
+				_sr_expect(absf(_room.drum_yaw_deg() - 11.0 * RoomView.ANGLE_STEP_DEG) < 0.05,
+					"smoothroll tap: the tap settles exactly on its column (yaw %.3f)" % _room.drum_yaw_deg())
+				_sr_expect(not _sr_tap_saw_roll,
+					"smoothroll tap: a tap never arms the roll")
+				# Roll-release leg 0: from column 2, right.
+				_sr_leg = 0
+				_sr_begin_drive(2, 1, 1400)
+				_sr_phase = 3
+				return
+			if Time.get_ticks_msec() > _sr_deadline_msec:
+				_sr_expect(false, "smoothroll: the tap never settled")
+				_sr_finish()
+		3:
+			# Roll-and-release legs (leg 1): seat, brief
+			# rest, hold, release.
+			if not _sr_seated:
+				if not _sr_seat(_sr_start_col):
+					_sr_expect(false, "smoothroll: no seat at column %d" % _sr_start_col)
+					_sr_finish()
+					return
+				_sr_seated = true
+				return
+			if _sr_stick == 0.0:
+				if not _room.swing_active() and not _room.page_slide_active():
+					_sr_settle_frames += 1
+				else:
+					_sr_settle_frames = 0
+				if _sr_settle_frames >= 5:
+					_sr_settle_frames = 0
+					_input_feed_stick_x(float(_sr_dir))
+					_sr_stick = float(_sr_dir)
+					_sr_hold_until_msec = Time.get_ticks_msec() + _sr_hold_msec
+					_sr_sample()
+				return
+			_sr_sample()
+			if Time.get_ticks_msec() >= _sr_hold_until_msec:
+				_input_feed_stick_x(0.0)
+				_sr_stick = 0.0
+				_sr_phase = 4
+				_sr_settle_frames = 0
+				_sr_deadline_msec = Time.get_ticks_msec() + 120000
+				return
+			if Time.get_ticks_msec() > _sr_deadline_msec:
+				_sr_expect(false, "smoothroll: the roll leg %d hold ran out of time" % _sr_leg)
+				_sr_finish()
+		4:
+			# Capture the release yaw at the moment the
+			# release REGISTERS - the first frame the roll
+			# is seen ended. (The fed release reaches the
+			# room's poll a frame after it is fed, and the
+			# roll legitimately travels that frame: "the
+			# release yaw" can only mean the yaw when the
+			# room learns of the release - at field pacing
+			# the coast is a tenth of a column; the settle
+			# is judged from there.)
+			if not _sr_captured:
+				if _room._roll_dir == 0:
+					_sr_captured = true
+					_sr_release_yaw_deg = _room.drum_yaw_deg()
+					_sr_release_centre_col = _sr_centre_col()
+				else:
+					_sr_sample()
+					if Time.get_ticks_msec() > _sr_deadline_msec:
+						_sr_expect(false, "smoothroll: the roll leg %d never registered its release" % _sr_leg)
+						_sr_finish()
+					return
+			_sr_sample()
+			if not _room.swing_active() and not _room.page_slide_active():
+				_sr_settle_frames += 1
+			else:
+				_sr_settle_frames = 0
+			if _sr_settle_frames >= 10:
+				var nearest: int = clampi(int(roundf(_sr_release_yaw_deg / RoomView.ANGLE_STEP_DEG)), 0, _room._columns - 1)
+				_sr_expect(_sr_roll_saw,
+					"smoothroll release %d: the hold actually rolled (seat %d, dir %+d)" % [_sr_leg, _sr_start_col, _sr_dir])
+				_sr_expect(_sr_centre_col() == nearest,
+					"smoothroll release %d: the settle lands on the release yaw's nearest column (%d; settled %d, release yaw %.1f, release centre %d)" % [_sr_leg, nearest, _sr_centre_col(), _sr_release_yaw_deg, _sr_release_centre_col])
+				_sr_expect(absf(_room.drum_yaw_deg() - _sr_release_yaw_deg) <= 0.5 * RoomView.ANGLE_STEP_DEG + 0.1,
+					"smoothroll release %d: the settle travel is at most half a column (release %.1f -> settled %.1f)" % [_sr_leg, _sr_release_yaw_deg, _room.drum_yaw_deg()])
+				_sr_expect(_sr_mono_bad == 0,
+					"smoothroll release %d: the centre never moved against the roll (violations %d)" % [_sr_leg, _sr_mono_bad])
+				if _sr_leg == 0:
+					_sr_leg = 1
+					_sr_begin_drive(24, 1, 2600)
+					_sr_phase = 3
+				elif _sr_leg == 1:
+					_sr_leg = 2
+					_sr_begin_drive(_room._columns - 7, -1, 2000)
+					_sr_phase = 3
+				else:
+					# End stops next: right first.
+					_sr_begin_drive(_room._columns - 4, 1, 7000)
+					_sr_phase = 5
+				return
+			if Time.get_ticks_msec() > _sr_deadline_msec:
+				_sr_expect(false, "smoothroll: the roll leg %d never settled" % _sr_leg)
+				_sr_finish()
+		5:
+			# End stops (leg 2): hold into the end, well
+			# past the travel it needs, sampling throughout.
+			if not _sr_seated:
+				if not _sr_seat(_sr_start_col):
+					_sr_expect(false, "smoothroll: no end seat at column %d" % _sr_start_col)
+					_sr_finish()
+					return
+				_sr_seated = true
+				return
+			if _sr_stick == 0.0:
+				if not _room.swing_active() and not _room.page_slide_active():
+					_sr_settle_frames += 1
+				else:
+					_sr_settle_frames = 0
+				if _sr_settle_frames >= 5:
+					_sr_settle_frames = 0
+					_input_feed_stick_x(float(_sr_dir))
+					_sr_stick = float(_sr_dir)
+					_sr_hold_until_msec = Time.get_ticks_msec() + _sr_hold_msec
+					_sr_sample()
+				return
+			_sr_sample()
+			if Time.get_ticks_msec() >= _sr_hold_until_msec:
+				_input_feed_stick_x(0.0)
+				_sr_stick = 0.0
+				_sr_phase = 6
+				_sr_settle_frames = 0
+				_sr_deadline_msec = Time.get_ticks_msec() + 120000
+				return
+			if Time.get_ticks_msec() > _sr_deadline_msec:
+				_sr_expect(false, "smoothroll: the end hold ran out of time")
+				_sr_finish()
+		6:
+			_sr_sample()
+			if not _room.swing_active() and not _room.page_slide_active():
+				_sr_settle_frames += 1
+			else:
+				_sr_settle_frames = 0
+			if _sr_settle_frames >= 10:
+				if _sr_dir > 0:
+					_sr_expect(_sr_centre_col() == _room._columns - 1,
+						"smoothroll end (right): a held roll dies at the end and settles ON the end column (settled %d of %d)" % [_sr_centre_col(), _room._columns - 1])
+					_sr_expect(_sr_max_col == _room._columns - 1,
+						"smoothroll end (right): the centre reached the end column and never passed it (max %d)" % _sr_max_col)
+				else:
+					_sr_expect(_sr_centre_col() == 0,
+						"smoothroll end (left): a held roll dies at the end and settles ON column 0 (settled %d)" % _sr_centre_col())
+					_sr_expect(_sr_min_col == 0,
+						"smoothroll end (left): the centre reached column 0 and never passed it (min %d)" % _sr_min_col)
+				_sr_expect(_sr_mono_bad == 0,
+					"smoothroll end: the centre sequence is monotonic under a held roll into the end - no wrap, no snap-back (violations %d)" % _sr_mono_bad)
+				_sr_expect(_room._roll_dir == 0,
+					"smoothroll end: no roll stands after the settle")
+				if _sr_dir > 0:
+					_sr_begin_drive(3, -1, 7000)
+					_sr_phase = 5
+				else:
+					_sr_phase = 7
+					_sr_seated = false
+					_sr_settle_frames = 0
+					_sr_deadline_msec = Time.get_ticks_msec() + 120000
+				return
+			if Time.get_ticks_msec() > _sr_deadline_msec:
+				_sr_expect(false, "smoothroll: the end settle ran out of time")
+				_sr_finish()
+		7:
+			# The stepped hold (the gait's other half): a
+			# held stick steps in the old train and NO roll
+			# ever stands.
+			if not _sr_seated:
+				_room.set_wall_motion_mode("stepped")
+				if not _sr_seat(10):
+					_sr_expect(false, "smoothroll: no column-10 seat for the stepped hold")
+					_sr_finish()
+					return
+				_sr_seated = true
+				_sr_roll_never = true
+				_sr_start_col = 10
+				return
+			if _sr_stick == 0.0:
+				if not _room.swing_active() and not _room.page_slide_active():
+					_sr_settle_frames += 1
+				else:
+					_sr_settle_frames = 0
+				if _sr_settle_frames >= 5:
+					_sr_settle_frames = 0
+					_input_feed_stick_x(1.0)
+					_sr_stick = 1.0
+					_sr_hold_until_msec = Time.get_ticks_msec() + 2500
+				return
+			if _room._roll_dir != 0:
+				_sr_roll_never = false
+			if Time.get_ticks_msec() >= _sr_hold_until_msec:
+				_input_feed_stick_x(0.0)
+				_sr_stick = 0.0
+				_sr_phase = 8
+				_sr_settle_frames = 0
+				_sr_deadline_msec = Time.get_ticks_msec() + 120000
+				return
+			if Time.get_ticks_msec() > _sr_deadline_msec:
+				_sr_expect(false, "smoothroll: the stepped hold ran out of time")
+				_sr_finish()
+		8:
+			if not _room.swing_active() and not _room.page_slide_active():
+				_sr_settle_frames += 1
+			else:
+				_sr_settle_frames = 0
+			if _sr_settle_frames >= 10:
+				_sr_expect(_sr_roll_never,
+					"smoothroll stepped: a held stick in the STEPPED gait never arms a roll")
+				_sr_expect(_sr_centre_col() >= _sr_start_col + 2,
+					"smoothroll stepped: the held stick still travels as a step train (%d -> %d)" % [_sr_start_col, _sr_centre_col()])
+				_sr_expect(absf(_room.drum_yaw_deg() - float(_sr_centre_col()) * RoomView.ANGLE_STEP_DEG) < 0.05,
+					"smoothroll stepped: the train settles exactly on its column (yaw %.3f)" % _room.drum_yaw_deg())
+				# The dial's room contract (the config half
+				# stands in the motion + setup-panel smokes).
+				_room.set_wall_motion_mode("smooth")
+				_sr_expect(_room.wall_motion_mode() == "smooth" and _room.wall_driver_mode() == "smooth",
+					"smoothroll dial: set smooth -> gait and driver SMOOTH")
+				_room.set_wall_motion_mode("stepped")
+				_sr_expect(_room.wall_motion_mode() == "stepped" and _room.wall_driver_mode() == "stepped",
+					"smoothroll dial: set stepped -> gait and driver STEPPED")
+				_room.set_wall_motion_mode("bogus")
+				_sr_expect(_room.wall_motion_mode() == "smooth",
+					"smoothroll dial: a bogus value resolves to SMOOTH")
+				_room.set_wall_motion_mode("smooth")
+				_sr_finish()
+				return
+			if Time.get_ticks_msec() > _sr_deadline_msec:
+				_sr_expect(false, "smoothroll: the stepped hold never settled")
+				_sr_finish()
+
+
 ## --pvlds-smoke-shaderface (FIX162 §5): the permanent leg
 ## for the shader face. Boots on the landing fixture with
 ## the GF16 probe on, rests while the wall dresses (title
 ## renders are legal at rest), tap-chains the full shelf
-## both ways at field cadence, holds the stick (under
-## PVLDS_OPT_NC=smoothcruise the room's NC seam rolls
-## continuously — the held cruise), then runs the mark
+## both ways at field cadence, holds the stick (in the
+## runner's cruise mode the staged gait is SMOOTH, so the
+## hold rides the production roll — FIX163's re-point of
+## the retired NC cruise), then runs the mark
 ## census on one art-dressed card and the final accounting:
 ## zero art-kind renders anywhere in the drive, zero render
 ## starts during travel, every render accounted by kind.
@@ -17384,8 +17832,9 @@ func _drive_shaderface_smoke() -> void:
 					_sf_deadline_msec = Time.get_ticks_msec() + 60000
 		4:
 			# The held drive: stick pinned for six seconds —
-			# chained steps stepped, a continuous roll under
-			# the smoothcruise NC. Witness sampled throughout.
+			# chained steps in the steps mode (gait STEPPED
+			# staged), the production roll in the cruise mode
+			# (gait SMOOTH staged). Witness sampled throughout.
 			if _sf_hold_until_msec == 0:
 				_input_feed_stick_x(1.0)
 				_sf_stick_held = true

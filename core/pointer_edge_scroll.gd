@@ -57,6 +57,15 @@ func reset() -> void:
 	_repeating = false
 
 
+## FIX163: the direction the standing zones currently hold
+## (after observe()'s can-scroll gating) - the LEVEL behind
+## observe()'s step events, read by the room's roll release
+## watch (an edge-armed roll ends when this leaves its
+## direction).
+func held_direction() -> int:
+	return _direction
+
+
 func observe(samples: Array[Dictionary], can_left: bool, can_right: bool, delta: float, travelling: bool) -> int:
 	var zones: Dictionary = {}
 	var left: bool = false

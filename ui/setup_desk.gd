@@ -22,6 +22,7 @@ var _args_edit: LineEdit
 var _herding_check: CheckBox
 var _edge_arrows_check: CheckBox ## FIX123: the Edge Arrows session switch - the desktop face of the config's edge_arrows key (FIX122 put the dial on the in-room SETUP panel)
 var _vr_stick_check: CheckBox ## FIX160: the VR Sticks Scroll Wall session switch - the desktop face of the config's vr_stick_scroll key (the dial stands on the in-room SETUP panel)
+var _wall_motion_check: CheckBox ## FIX163: the Smooth Wall Motion session switch - the desktop face of the config's wall_motion_mode key (checked = smooth, the default; the dial stands on the in-room SETUP panel)
 var _db_edit: LineEdit
 var _folder_rows: VBoxContainer
 var _folder_edits: Array[LineEdit] = []
@@ -1176,6 +1177,23 @@ func _build_ui() -> void:
 	vr_stick_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	vr_stick_note.add_theme_color_override("font_color", RoomSpecs.STRIP_LABEL_REST)
 	step4.add_child(vr_stick_note)
+	# FIX163: the Smooth Wall Motion switch - the desktop
+	# face of the config's wall_motion_mode key, on the VR
+	# Sticks pattern (a session switch beside it): same
+	# switch, same key, one truth, and the flip saves on
+	# the spot through the same apply. Checked is SMOOTH
+	# (the default gait); unchecked is STEPPED, the old
+	# one-card-at-a-time step train.
+	_wall_motion_check = CheckBox.new()
+	_wall_motion_check.text = "Smooth wall motion"
+	_wall_motion_check.tooltip_text = "In the headset room, holding the gamepad stick (or a wall edge) rolls the wall smoothly and it settles on the nearest card when you let go. Turn this off and the wall steps one card at a time, as it always did. The same switch stands on the in-VR setup panel as WALL MOTION."
+	_wall_motion_check.toggled.connect(func(_on: bool) -> void: _apply_session_settings())
+	step4.add_child(_wall_motion_check)
+	var wall_motion_note: Label = Label.new()
+	wall_motion_note.text = "In the headset room, a held stick rolls the game wall smoothly — on by default; off and the wall steps one card at a time."
+	wall_motion_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	wall_motion_note.add_theme_color_override("font_color", RoomSpecs.STRIP_LABEL_REST)
+	step4.add_child(wall_motion_note)
 
 	# CHECKLIST: the optional steps' way out, at each
 	# step's foot - "Skip for now", shown only in checklist
@@ -1447,9 +1465,10 @@ func _fill_from_config() -> void:
 
 
 ## The session widgets from the config - the fill half of the
-## live-settings pair (see _apply_session_settings). Three session
-## switches stand: Focus herding, (FIX123) Edge arrows, and
-## (FIX160) VR sticks scroll the wall. (The
+## live-settings pair (see _apply_session_settings). Four session
+## switches stand: Focus herding, (FIX123) Edge arrows,
+## (FIX160) VR sticks scroll the wall, and (FIX163) Smooth
+## wall motion. (The
 ## close duty lost its checkbox when the exit model was
 ## simplified - the watchdog closes the editor unconditionally
 ## now - and hold-to-exit was stricken outright, 2026-10-22.)
@@ -1457,6 +1476,7 @@ func _fill_session_widgets() -> void:
 	_herding_check.button_pressed = _config.focus_herding
 	_edge_arrows_check.button_pressed = _config.edge_arrows
 	_vr_stick_check.button_pressed = _config.vr_stick_scroll
+	_wall_motion_check.button_pressed = _config.wall_motion_mode == "smooth"
 
 
 func _collect_into_config() -> void:
@@ -1484,6 +1504,7 @@ func _collect_session_settings() -> void:
 	_config.focus_herding = _herding_check.button_pressed
 	_config.edge_arrows = _edge_arrows_check.button_pressed
 	_config.vr_stick_scroll = _vr_stick_check.button_pressed
+	_config.wall_motion_mode = "smooth" if _wall_motion_check.button_pressed else "stepped"
 
 
 ## The session switches (focus herding, edge arrows) are live
@@ -1504,6 +1525,7 @@ func _apply_session_settings() -> void:
 	var prev_herding: bool = _config.focus_herding
 	var prev_edge_arrows: bool = _config.edge_arrows
 	var prev_vr_stick_scroll: bool = _config.vr_stick_scroll
+	var prev_wall_motion_mode: String = _config.wall_motion_mode
 	_collect_session_settings()
 	if _config.save_to_disk():
 		_mark_step_done(3)
@@ -1514,6 +1536,7 @@ func _apply_session_settings() -> void:
 	_config.focus_herding = prev_herding
 	_config.edge_arrows = prev_edge_arrows
 	_config.vr_stick_scroll = prev_vr_stick_scroll
+	_config.wall_motion_mode = prev_wall_motion_mode
 	_filling_from_config = true
 	_fill_session_widgets()
 	_filling_from_config = false
