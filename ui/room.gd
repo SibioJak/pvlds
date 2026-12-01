@@ -723,6 +723,7 @@ var _window_fill_dirty: bool = false
 ## path (see the pipeline block at _request_window_fill).
 var _art_pipe_busy: bool = false ## a staged pipeline pass is running
 var _art_pipe_queue: Array[int] = [] ## panel indices awaiting a staged face, centre-out order, revalidated at pop time
+var _compose_frozen_pending: bool = false ## FIX161 (PVLDS_COMPOSE_NC=frozenmove): a fill was asked for while the drum travelled - the ask is owed, and _update_pop's travel falling edge re-issues it at rest
 var _travel_dir: int = 0 ## COMPOSE-AHEAD: the last nonzero centre-column travel direction (-1/+1), witnessed by the window enqueue
 var _ca_last_centre_col: int = -1 ## COMPOSE-AHEAD: the centre column the last enqueue saw (the direction witness's memory)
 var _art_ahead_busy: bool = false ## COMPOSE-AHEAD: an ahead pass is running
@@ -1099,7 +1100,12 @@ static var debug_phantom_nc: String = ""
 ## "noahead" - ahead composition never runs, so first-visit
 ## arrivals compose at arrival exactly as they did before
 ## the round and the compose smoke's arrival legs fail by
-## name. Empty in every real run. (Declared ahead of the
+## name. FIX161 adds "frozenmove" - a measurement control,
+## not a negative control: while the drum travels, no card
+## face composing runs at all (window fill, compose-ahead
+## and heal all park; queued faces are deferred, never
+## dropped, and the fill re-issues when travel ends).
+## Empty in every real run. (Declared ahead of the
 ## mechanism; inert until the round's product commit.)
 static var debug_compose_nc: String = ""
 
@@ -6600,7 +6606,34 @@ func _fill_wall_textures(gen: int) -> void:
 ## PVLDS_GF16_NC=syncfill the pre-fix serial worker below
 ## runs instead and _set_centre's callers pay inline again,
 ## so the artstream smoke's travel legs fail by name.
+## FIX161: the frozenmove travel test - the one travel
+## predicate the telemetry and the GF17 landing logic use
+## (a live swing; page_slide_active() is that same swing
+## under its kept name). Inert unless the compose NC names
+## frozenmove.
+func _compose_frozenmove_travelling() -> bool:
+	return debug_compose_nc == "frozenmove" \
+		and (_swing_active or page_slide_active())
+
+
+## FIX161: park the staged pass under frozenmove - its
+## un-popped faces stay in the queue, its decode-deferred
+## faces rejoin it, and the pending flag owes the fill a
+## re-issue on the travel falling edge. Nothing is dropped.
+func _art_pipe_park_frozen(deferred: Array[int]) -> void:
+	for idx: int in deferred:
+		if not _art_pipe_queue.has(idx):
+			_art_pipe_queue.append(idx)
+	_compose_frozen_pending = true
+	_window_fill_dirty = false ## the pending re-issue rebuilds from the standing window - it discharges any dirty mark
+	_art_pipe_busy = false
+	_window_fill_busy = false
+
+
 func _request_window_fill() -> void:
+	if _compose_frozenmove_travelling():
+		_compose_frozen_pending = true
+		return ## FIX161: no composing while the drum travels; the falling edge re-issues this ask
 	if debug_gf16_nc == "syncfill":
 		if _window_fill_busy:
 			_window_fill_dirty = true
@@ -7025,6 +7058,9 @@ func _art_decode_pump() -> void:
 ## skips the yield entirely, draining applies inline as
 ## GF18 did, so the apply-cap leg fails by name.
 func _run_art_pipe() -> void:
+	if _compose_frozenmove_travelling():
+		_compose_frozen_pending = true
+		return ## FIX161: the pass starts when the wall rests, not while it travels
 	_art_pipe_busy = true
 	_window_fill_busy = true
 	call_deferred("_art_pipe_pass")
@@ -7042,6 +7078,9 @@ func art_pipeline_idle() -> bool:
 
 
 func _art_pipe_pass() -> void:
+	if _compose_frozenmove_travelling():
+		_art_pipe_park_frozen([])
+		return ## FIX161: travel began before this deferred pass ran - it starts at rest instead
 	var gen: int = _gen
 	var deferred: Array[int] = []
 	var swap_run: int = 0 ## FACECACHE: consecutive swap-applies served without a yield (bounded - see the yield below)
@@ -7049,6 +7088,9 @@ func _art_pipe_pass() -> void:
 		while not _art_pipe_queue.is_empty():
 			if gen != _gen:
 				break
+			if _compose_frozenmove_travelling():
+				_art_pipe_park_frozen(deferred)
+				return ## FIX161: travel began mid-pass - the un-popped queue and the deferred faces wait for rest
 			var idx: int = _art_pipe_queue.pop_front()
 			if idx < 0 or idx >= _panels.size() or idx >= _visible_games.size():
 				continue
@@ -7115,6 +7157,9 @@ func _art_pipe_pass() -> void:
 				await get_tree().process_frame
 		if gen != _gen:
 			break
+		if _compose_frozenmove_travelling():
+			_art_pipe_park_frozen(deferred)
+			return ## FIX161: travel began while only in-flight decodes remained - they stay queued for rest
 		if deferred.is_empty():
 			break
 		# Only in-flight decodes remain: poll on the
@@ -7180,6 +7225,8 @@ func _art_pipe_pass() -> void:
 func _compose_ahead_kick() -> void:
 	if debug_compose_nc == "noahead":
 		return ## NC seam (PVLDS_COMPOSE_NC=noahead): ahead composition never runs
+	if _compose_frozenmove_travelling():
+		return ## FIX161: no ahead composing while the drum travels; the next drained fill re-kicks at rest
 	if _art_ahead_busy or _tournament:
 		return
 	if _panel_window_lo < 0 or _centre_index < 0:
@@ -7229,6 +7276,8 @@ func _art_ahead_pass() -> void:
 		pre.append(queue[i])
 	_art_pipe_dispatch_decodes(pre)
 	while gen == _gen:
+		if _compose_frozenmove_travelling():
+			break # FIX161: no ahead composing while the drum travels; the next drain re-kicks at rest
 		if _art_pipe_busy or not _art_pipe_queue.is_empty() or _window_fill_dirty:
 			break # window work owns the machine; the next drain re-kicks
 		if _centre_index < 0 or _grid_coord(_centre_index).x != centre_col0:
@@ -7768,6 +7817,8 @@ func refresh_pinemhi_board_faces() -> void:
 ## for a pass; the worker's key checks make the pass cheap
 ## for every honest face.
 func _heal_panel_faces() -> void:
+	if _compose_frozenmove_travelling():
+		return ## FIX161: the heal parks while the drum travels - no retries spent, no pass asked; it sweeps again at rest
 	if _panel_window_lo < 0 or _panels.is_empty():
 		return
 	var now: int = Time.get_ticks_msec()
@@ -7881,6 +7932,8 @@ func _heal_panel_faces() -> void:
 const GF17_AUDIT_MAX_RUNS: int = 40
 
 func _guarantee_audit() -> void:
+	if _compose_frozenmove_travelling():
+		return ## FIX161: the settle audit parks while the drum travels (it stays armed; travel's falling edge is its home ground anyway)
 	if debug_gf17_nc == "noguarantee":
 		_gf17_audit_armed = false
 		return
@@ -9035,6 +9088,9 @@ func _update_pop(delta: float) -> void:
 		_gf17_was_travelling = false
 		_gf17_audit_armed = true
 		_gf17_audit_runs = 0
+		if _compose_frozen_pending:
+			_compose_frozen_pending = false
+			_request_window_fill() ## FIX161: the frozenmove-deferred fill lands now the wall rests (the audit below judges its work)
 		if _settle_travel_end_msec == 0:
 			_settle_travel_end_msec = Time.get_ticks_msec() ## OPTIMIZE: the settle audit's dress_ms zero
 	# The NC costume seam's beat (debug only; a no-op in

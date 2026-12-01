@@ -209,7 +209,10 @@ func _render_gated(spec: Dictionary, px_size: Vector2i) -> Texture2D:
 			return null
 		if not (result is ImageTexture):
 			return result
+		var gate_t: int = Time.get_ticks_usec() if probe_enabled else 0
 		var img: Image = (result as ImageTexture).get_image()
+		if probe_enabled:
+			probe_note("render_gate_get_image", Time.get_ticks_usec() - gate_t)
 		if img == null or img.is_empty() or not is_unpainted(img):
 			return result
 		wart_gate_rejects += 1
