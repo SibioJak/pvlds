@@ -17244,7 +17244,11 @@ func _sf_chain_step() -> bool:
 	if centre < 0:
 		return false
 	var col: int = centre / RoomView.PAGE_SIZE
-	if col == _sf_target_col:
+	# Reached-or-passed ends the chain: a held tap can carry
+	# the centre past the target column between samples (the
+	# room's own hold-step machinery), so exact equality
+	# would tap forever at the shelf's end.
+	if (_sf_dir > 0 and col >= _sf_target_col) or (_sf_dir < 0 and col <= _sf_target_col):
 		return true
 	var dir: int = 1 if _sf_target_col > col else -1
 	_input_feed_stick_x(float(dir))
@@ -17357,6 +17361,7 @@ func _drive_shaderface_smoke() -> void:
 			if _sf_chain_step():
 				if _sf_phase == 2:
 					_sf_target_col = _sf_start_col
+					_sf_dir = -1
 					_sf_phase = 3
 					_sf_tap_next_msec = Time.get_ticks_msec() + 600
 				else:
