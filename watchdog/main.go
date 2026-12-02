@@ -131,7 +131,7 @@ import (
 // session header line alongside the launcher version the
 // contract carries, so a field log names both halves of the
 // pair that produced it.
-const WatchdogVersion = "1.1.54"
+const WatchdogVersion = "1.1.55"
 
 type Contract struct {
 	Version int  `json:"version"`
@@ -444,6 +444,21 @@ func launcherAlive(c *Contract, extraPID int) bool {
 	return c.LauncherPID > 0 && processAlive(c.LauncherPID)
 }
 
+// refusalWithDeath composes FIX167's refusal with FIX170's
+// footnote: when the death watch holds a recorded death
+// for this session, the refusal cites it (when it died,
+// against the settle, and with what code), so the bare
+// "the launcher is not standing" never stands alone again
+// in a session the watch covered. returnRefusal itself is
+// untouched — the pair's tests hold it as it stands.
+func refusalWithDeath(c *Contract, dw *deathWatch) string {
+	r := returnRefusal(c.SessionState, c.HoldResident, launcherAlive(c, 0))
+	if d := dw.deathFor(c.SessionID); d != nil {
+		r += "; " + d.citation()
+	}
+	return r
+}
+
 // FIX117's player-thread focus feed (fgwatch.go): the
 // tracker that logs the player window's thread focus the
 // moment it changes - the before/after picture of every
@@ -541,6 +556,8 @@ func main() {
 		contractGoneCount int               // consecutive polls with the contract file missing (the stand-down debounce)
 		sessionB2S        b2sSighting       // the B2S server process sighting (b2s_sighting.go)
 		sessionDiag       diagState         // FIX151: the session's latched pvlds_diag.txt state (diag.go)
+		sessionDeathWatch *deathWatch       // FIX170: the launcher death watch (deathwatch.go) - a held handle on the resident launcher, fed every tick of a holding session
+		deathWatchFailLog int               // the session the death watch's open-failure line has been logged for
 	)
 
 	relaunch := func(c *Contract, why string) {
@@ -635,6 +652,41 @@ func main() {
 			holdSighted, _ = gameWindowExists(c.GamePID, c.SessionID)
 		}
 		holdW.publish(holdSample{sessionID: c.SessionID, phase: holdPhase, alive: alive, sighted: holdSighted, enabled: c.HoldExitEnabled})
+		// ---- FIX170: the launcher death watch ------------------
+		// In a session where the launcher is expected to stand
+		// (active, the hold dial mirrored ON, a launcher pid on
+		// record), hold a handle on the launcher from the
+		// session's first tick and poll it every tick, so a
+		// silent resident death is FOUND within a tick of its
+		// happening — not inferred at the game's death from an
+		// empty snapshot — and its exit code is read through
+		// the handle held from before the death. The watch is
+		// a witness, not a gate: the return decision below
+		// reads launcherAlive exactly as before. The handle
+		// closes when the session ends, the pid changes, or
+		// the hold stops being in force.
+		if sessionActive && c.HoldResident && c.LauncherPID > 0 {
+			if sessionDeathWatch == nil || sessionDeathWatch.sessionID != c.SessionID || sessionDeathWatch.pid != c.LauncherPID {
+				if sessionDeathWatch != nil {
+					sessionDeathWatch.close()
+					sessionDeathWatch = nil
+				}
+				if h, herr := openLauncherHandle(c.LauncherPID); herr == nil {
+					sessionDeathWatch = newDeathWatch(c.SessionID, c.LauncherPID, h)
+				} else if deathWatchFailLog != c.SessionID {
+					deathWatchFailLog = c.SessionID
+					logf("watchdog: session %d: could not open a watch handle on the launcher (pid %d): %v - if it dies this session, its manner of death will not be recorded", c.SessionID, c.LauncherPID, herr)
+				}
+			}
+			if sessionDeathWatch != nil {
+				if d := sessionDeathWatch.observe(c.SessionState, time.Now().UnixMilli()); d != nil {
+					logf("watchdog: session %d: %s", c.SessionID, d.line())
+				}
+			}
+		} else if sessionDeathWatch != nil {
+			sessionDeathWatch.close()
+			sessionDeathWatch = nil
+		}
 		// ---- relaunch outcome tracking -------------------------
 		if awaitingOutcome {
 			switch {
@@ -1118,7 +1170,7 @@ func main() {
 						// site — it was silent when the gate
 						// refused, exactly like the death path
 						// was; return_logic.go names the law).
-						logf("watchdog: session %d: the return was not signalled (%s); the session stands consumed by the closer's judgement alone", c.SessionID, returnRefusal(c.SessionState, c.HoldResident, launcherAlive(c, 0)))
+						logf("watchdog: session %d: the return was not signalled (%s); the session stands consumed by the closer's judgement alone", c.SessionID, refusalWithDeath(c, sessionDeathWatch))
 					}
 				}
 				// Hold-exit (HOLD-EXIT): the hold watch has
@@ -1205,7 +1257,7 @@ func main() {
 					// different gates. The standing line is
 					// untouched; this is its footnote.
 					if c.SessionState == "live" && !fix167OldLog {
-						logf("watchdog: session %d: the return was not signalled (%s); the standing relaunch road stands", c.SessionID, returnRefusal(c.SessionState, c.HoldResident, launcherAlive(c, 0)))
+						logf("watchdog: session %d: the return was not signalled (%s); the standing relaunch road stands", c.SessionID, refusalWithDeath(c, sessionDeathWatch))
 					}
 					relaunch(c, "game exited")
 					continue

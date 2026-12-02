@@ -198,6 +198,7 @@ var _return_origin_deferred: bool = false ## FIX166: a resume landed while the d
 var _xr_witness_last_state: int = -999 ## FIX165: the XR session state the witness last logged (-999 = nothing logged yet)
 var _xr_witness_ending_seen: bool = false ## FIX165: the session_ending signal has been entered in the witness log
 var _xr_witness_last_poll_msec: int = 0 ## FIX166: the witness state's read cadence (~100 ms - the transitions it exists for are coarser, and the read is not free on every bench)
+var _quit_confessed: bool = false ## FIX170: a quit road has written its "quitting: <road>" confession to the witness (see _confess_quit) - the EXIT_TREE backstop writes one only when no road did.
 # WoVP read side (the Tournament Room round): Main owns the
 # client, the identity the key resolves to, and the standing
 # boards the room renders. The key itself lives only in the
@@ -962,6 +963,17 @@ func _ready() -> void:
 	if _bootstrap_bounced:
 		get_tree().quit()
 		return
+	# FIX170: the quit is OURS to confess. With auto-accept-
+	# quit off, a window close request no longer ends this
+	# process on the engine's authority behind the
+	# handler's back: it arrives as a notification
+	# (_notification) and is answered there - confessed to
+	# the witness first (see _confess_quit). Until now the
+	# load wait's "window close ignored" guard was a bench
+	# truth and a field hope (the bench calls the handler
+	# synthetically; a real close quit regardless) - the
+	# guard is real now.
+	get_tree().set_auto_accept_quit(false)
 	var user_args: PackedStringArray = OS.get_cmdline_user_args()
 	var bootstrap_idx: int = user_args.find("--pvlds-smoke-bootstrap")
 	if bootstrap_idx >= 0 and bootstrap_idx + 1 < user_args.size():
@@ -3715,6 +3727,7 @@ func _poll_launch() -> void:
 		print("PVLDS LAUNCH: hold-exit signal from the watchdog; exiting")
 		_request_art_warm_stop()
 		_launch_service.disarm("hold exit")
+		_confess_quit("hold exit")
 		get_tree().quit()
 		return
 	if contract.session_id == _launch_session_id and contract.runtime_seen_unix > 0:
@@ -3782,6 +3795,7 @@ func _settle_launch(ok: bool, reason: String) -> void:
 			_hold_go_dark() ## FIX169: the resident goes dark for the hold (no-op under the staylit seam)
 			print("PVLDS LAUNCH: HOLD (stay in VR): staying resident for the whole session; the return comes through the contract")
 		else:
+			_confess_quit("hand-off quit")
 			get_tree().quit()
 	else:
 		# RETURN: a failed load owes no return - the record
@@ -3839,6 +3853,7 @@ func _poll_hold() -> void:
 		_hold_rec_end("hold exit") ## FIX168: the hold is over; the recorder closes with it
 		_request_art_warm_stop()
 		_launch_service.disarm("hold exit")
+		_confess_quit("hold exit")
 		get_tree().quit()
 		return
 	if contract.return_signalled_unix > 0:
@@ -4018,6 +4033,7 @@ func _poll_shot_launch() -> void:
 		print("PVLDS SHOT LAUNCH: ", path, " err=", err, " size=", img.get_size())
 		if _launch_service != null:
 			_launch_service.disarm("shot-launch dev hook")
+		_confess_quit("shot-launch dev hook")
 		get_tree().quit(0 if err == OK else 1)
 	elif not _launch_pending and Time.get_ticks_msec() - _shot_launch_at_msec >= maxi(3000, delay_ms + 1500):
 		printerr("PVLDS SHOT LAUNCH: FAIL - the launch never entered its wait")
@@ -5139,6 +5155,36 @@ func _request_art_warm_stop() -> void:
 		_art_warmer.request_stop()
 
 
+## FIX170: the quit confession. Every orderly road out of
+## this process writes "quitting: <road>" to the XR witness
+## BEFORE it goes, flushed as written (the witness's own
+## write path flushes - through the hold recorder's handle
+## while a hold stands, through a fresh append otherwise).
+## The confession is the launcher's half of the manner-of-
+## death instrument; the watchdog's death watch
+## (watchdog/deathwatch.go) is the other half, and the pair
+## reads: confession + exit code 0 = an orderly quit by the
+## named road; witness silence after a hold + a native code
+## = a crash no road confesses; silence with not even the
+## EXIT_TREE backstop's line = the process never began
+## exiting - an external kill, whose code the watchdog
+## holds. The roads: room Exit (below), window close
+## (_notification - the only WM door Godot 4.7 has; see
+## the note beside it), hold exit (both consumers,
+## _poll_launch and _poll_hold), the dial-off hand-off
+## quit (_settle_launch), the shot-launch dev hook
+## (_poll_shot_launch). NOT confessed, by construction: the
+## bootstrap's gen-1 quit in _ready (it precedes the witness
+## opening; that generation never holds a session and never
+## carries the contract's pid), and the bench smoke drivers'
+## direct quits - the EXIT_TREE backstop below is theirs.
+func _confess_quit(road: String) -> void:
+	if _quit_confessed:
+		return
+	_quit_confessed = true
+	_xr_witness_log("quitting: " + road)
+
+
 ## EXIT (room rail): disarm the watchdog first - the player who
 ## wants out stays out - then quit. The disarm names itself, as
 ## every disarm now does.
@@ -5146,6 +5192,7 @@ func _on_exit_requested() -> void:
 	_request_art_warm_stop()
 	if _launch_service != null:
 		_launch_service.disarm("room Exit")
+	_confess_quit("room Exit")
 	get_tree().quit()
 
 
@@ -5162,6 +5209,16 @@ func _notification(what: int) -> void:
 		# hooks, smoke drivers): the tree is going down, so the
 		# warm pass gets its stop before the pool wait begins.
 		_request_art_warm_stop()
+		# FIX170: the backstop confession - a quit no named
+		# road confessed (a smoke driver's direct quit, an
+		# engine road that bypasses the two requests below)
+		# still leaves its line, so a witness tail with NO
+		# quitting line at all means the process never began
+		# an orderly exit. That distinction is the
+		# instrument's third reading (see _confess_quit).
+		if not _quit_confessed:
+			_quit_confessed = true
+			_xr_witness_log("quitting: tree exit, no named road (backstop)")
 		return
 	if what == NOTIFICATION_WM_CLOSE_REQUEST:
 		if _launch_pending:
@@ -5170,7 +5227,21 @@ func _notification(what: int) -> void:
 		_request_art_warm_stop()
 		if _launch_service != null and not _intentional_launch_exit:
 			_launch_service.disarm("window close")
+		_confess_quit("window close")
 		get_tree().quit()
+	# FIX170 note: there is no second WM door to answer.
+	# Godot 4.7 carries NO quit-request notification
+	# (probed against the engine: Node's WM constants are
+	# the close request, 1006, and the go-back request -
+	# no NOTIFICATION_WM_QUIT_REQUEST exists). An engine-
+	# or OS-initiated quit (a runtime asking the app to
+	# end - the OpenXR session-loss road is the suspect
+	# this round exists for) therefore reaches this app
+	# by exactly two roads: through the close request
+	# above, where it is confessed as a window close, or
+	# around the notification system entirely, where the
+	# EXIT_TREE backstop's line is its confession. Either
+	# way the witness is never silent for an orderly end.
 
 
 ## Show the desk pass. Flat (no XR): the room hides and the desk
