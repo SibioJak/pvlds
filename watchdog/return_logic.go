@@ -1,6 +1,9 @@
 package main
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // FIX166: the return signal — the stay-in-VR hold's watchdog
 // half. With the hold_resident dial ON the launcher never
@@ -65,6 +68,32 @@ import "time"
 // standing roads.
 func decideReturnSignal(sessionState string, holdResident bool, launcherAlive bool) bool {
 	return sessionState == "live" && holdResident && launcherAlive
+}
+
+// returnRefusal names the FIRST conjunct that refused the
+// signal (FIX167), in the decision's own order — or ""
+// when the decision fires. It exists because the field
+// failure that named this round was SILENT: session 496
+// (2026-12-02) ended on the plain relaunch line, a line
+// identical for "dial off", "resident dead", and "not
+// live", and two logs had to be dug through to learn the
+// dial stood off in the contract. The death path and the
+// closer's give-up site both log the refusal this returns
+// whenever a live session's end is not signalled, so the
+// next field log convicts its own gate in one line. Pure,
+// like the decision it explains; the tests hold the pair
+// together (a refusal exists exactly when the decision
+// refuses).
+func returnRefusal(sessionState string, holdResident bool, launcherAlive bool) string {
+	switch {
+	case sessionState != "live":
+		return fmt.Sprintf("session state is %q, not \"live\"", sessionState)
+	case !holdResident:
+		return "the stay-in-VR dial is off in the contract"
+	case !launcherAlive:
+		return "the launcher is not standing"
+	}
+	return ""
 }
 
 // signalReturn consumes the standing session and stamps

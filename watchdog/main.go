@@ -131,7 +131,7 @@ import (
 // session header line alongside the launcher version the
 // contract carries, so a field log names both halves of the
 // pair that produced it.
-const WatchdogVersion = "1.1.51"
+const WatchdogVersion = "1.1.52"
 
 type Contract struct {
 	Version int  `json:"version"`
@@ -288,6 +288,14 @@ var (
 	logFile      *os.File
 	logMu        sync.Mutex // guards logFile writes
 )
+
+// FIX167 bench seam (the house NC pattern; nothing in
+// production sets it): PVLDS_FIX167_NC=oldlog suppresses
+// this round's gate-confession lines (the session header's
+// dial line and the two return-refusal lines), restoring
+// the pre-FIX167 log shape exactly — the holdfield leg's
+// dial-OFF control must fail by name under it.
+var fix167OldLog = os.Getenv("PVLDS_FIX167_NC") == "oldlog"
 
 func logf(format string, args ...interface{}) {
 	line := fmt.Sprintf("%s %s\n", time.Now().Format("2006-01-02 15:04:05"), fmt.Sprintf(format, args...))
@@ -706,6 +714,17 @@ func main() {
 						launcherVersion = "unknown"
 					}
 					logf("watchdog: session %d: %s (pid %d); focus herding %s (as received); watchdog %s, launcher %s", c.SessionID, filepath.Base(c.GameExePath), c.GamePID, herdingWord, WatchdogVersion, launcherVersion)
+					// FIX167: the stay-in-VR dial, as received —
+					// logged only when it stands OFF (the
+					// FIX117 non-default pattern: the default
+					// stays silent). Session 496's lesson: a
+					// session whose dial stood off ended on
+					// the plain relaunch line with nothing in
+					// either log saying the feature was off;
+					// the header now confesses it up front.
+					if !c.HoldResident && !fix167OldLog {
+						logf("watchdog: session %d: stay-in-VR hold is OFF in the contract (as received) - the session ends on the standing roads", c.SessionID)
+					}
 					// FIX151: the diag herd state, logged beside
 					// the header whenever the seam is in play -
 					// herd off, or a diag file that was read and
@@ -1093,6 +1112,13 @@ func main() {
 					// stays log-only, exactly as today.
 					if decideReturnSignal(c.SessionState, c.HoldResident, launcherAlive(c, 0)) {
 						signalReturn(c, "the closer gave up on the standing editor - the session-end judgement stands")
+					} else if !fix167OldLog {
+						// FIX167: the give-up site confesses a
+						// refusal too (the census's second
+						// site — it was silent when the gate
+						// refused, exactly like the death path
+						// was; return_logic.go names the law).
+						logf("watchdog: session %d: the return was not signalled (%s); the session stands consumed by the closer's judgement alone", c.SessionID, returnRefusal(c.SessionState, c.HoldResident, launcherAlive(c, 0)))
 					}
 				}
 				// Hold-exit (HOLD-EXIT): the hold watch has
@@ -1171,6 +1197,16 @@ func main() {
 					continue
 				} else {
 					logf("watchdog: game process died, session %d; relaunching launcher", c.SessionID)
+					// FIX167: a LIVE session's death on this
+					// road confesses why the return was not
+					// signalled (return_logic.go's
+					// returnRefusal) — session 496's plain
+					// line above was identical for three
+					// different gates. The standing line is
+					// untouched; this is its footnote.
+					if c.SessionState == "live" && !fix167OldLog {
+						logf("watchdog: session %d: the return was not signalled (%s); the standing relaunch road stands", c.SessionID, returnRefusal(c.SessionState, c.HoldResident, launcherAlive(c, 0)))
+					}
 					relaunch(c, "game exited")
 					continue
 				}

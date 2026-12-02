@@ -678,6 +678,14 @@ var _hold_failures: int = 0 ## the hold smoke's failed-leg count
 var _hold_wait: int = 0 ## the hold smoke's driver frame counter
 var _hold_stub_pid: int = -1 ## the hold smoke's current stub "VPX" process id (the spawned child the launch returned)
 var _hold_first_session: int = 0 ## the hold smoke's first held session id (the second launch must outrank it)
+var _smoke_holdfield: bool = false ## --pvlds-smoke-holdfield: FIX167 - the hold's FIELD-arrangement legs. The hold smoke's harness arrangement differed from Chris's field run in three joints, and the gate failed in the field while the smoke passed: (1) the harness starts the app directly, the field app arrives through the SDL self-bounce (every hand-used app is generation 2); (2) the harness's watchdog is a test copy, the field watchdog is the app's own spawn; (3) the harness kills its stub, the field table ends itself (the closer's CLOSE_APP path - VPX closes on its own). This smoke runs the field shape: the runner starts the app WITHOUT the SDL hint and with PVLDS_BOOTSTRAP_FORCE=1 so the bounce is in the loop, the watchdog is the one the app's checkin spawns, and the stub is a plain timed sleeper this process NEVER kills. Legs: this process is gen-2; the armed contract's launcher_pid is THIS process; the settle holds; the stub's own death draws the watchdog's signal and the room resumes; a second launch re-arms; the hold-exit leg is stamped for the runner to judge, which also judges the watchdog log (signalled, never relaunched). With the staged config's dial OFF the same flag runs the control legs instead: one launch, the contract mirrors OFF, and the settle must quit this process - the runner then kills the stub and judges the watchdog's FIX167 refusal line.
+var _hf_phase: int = 0 ## the holdfield smoke's driver phase
+var _hf_started: bool = false ## the holdfield smoke's legs are running (async)
+var _hf_done: bool = false ## the holdfield smoke's legs are finished (the exit leg is the runner's to judge)
+var _hf_control_armed: bool = false ## the holdfield control legs armed the launch; the settle's quit is the verdict, so the driver idles
+var _hf_failures: int = 0 ## the holdfield smoke's failed-leg count
+var _hf_wait: int = 0 ## the holdfield smoke's driver frame counter
+var _hf_first_session: int = 0 ## the holdfield smoke's first held session id
 var _smoke_panelnav: bool = false ## --pvlds-smoke-panelnav: FIX164 §3 - the SETUP panel's pad-navigation legs. Boots on the landing fixture, raises the panel, and walks it with REAL stick input (InputEventJoypadMotion fed through the Input singleton -> the room's own poll -> _move_focus): LEFT/RIGHT crosses at each of the four pair rows, the column runs and the full-width ladder obey the panel's graph law (see RoomView._setup_move_focus), every one of the 12 buttons is reached from the entry focus in one no-seating tour, and focus never leaves the panel's stops. (FIX166: the tour and ladder legs cover the paired last row - VRSTICKS | STAY IN VR - and the remembered-side crossings onto it.) PVLDS_SETUPNAV_NC=oldwalk restores the projection walk: the crossing and ladder legs must fail by name
 var _pn_phase: int = 0
 var _pn_failures: int = 0
@@ -1142,6 +1150,8 @@ func _ready() -> void:
 		_smoke_panelnav = true
 	if user_args.has("--pvlds-smoke-hold"):
 		_smoke_hold = true
+	if user_args.has("--pvlds-smoke-holdfield"):
+		_smoke_holdfield = true
 	if user_args.has("--pvlds-smoke-bulge"):
 		_smoke_bulge = true
 	if user_args.has("--pvlds-smoke-detailnav"):
@@ -1500,7 +1510,7 @@ func _ready() -> void:
 		_seeded_dummy = true
 		_seed_dummy_config()
 		configured = true
-	elif (_smoke_launch_game != "" or _smoke_lockout or _smoke_dpadexit or _smoke_nav or _smoke_input or _smoke_letters or _smoke_bootfocus or _smoke_cardback or _smoke_motion or _smoke_swingprobe or _smoke_landing or _smoke_facecache or _smoke_compose or _smoke_shaderface or _smoke_smoothroll or _smoke_panelnav or _smoke_hold or _smoke_bulge or _smoke_detailnav or _smoke_identity or _smoke_jumpbench or _smoke_snappybench or _shot_pop_prefix != "" or _shot_strip_prefix != "" or _shot_mimic_prefix != "" or _smoke_setup_panel or _smoke_scanwall or _shot_setup_panel_path != "" or _shot_panelfit_path != "" or _smoke_tournament or _smoke_roomsubmit or _smoke_submitnav or _smoke_return or _smoke_focusfix or _smoke_backstep or _smoke_pinemhi1 or _smoke_loading or _smoke_scoremark or _smoke_pinemhi2 or _smoke_starfield) and not configured:
+	elif (_smoke_launch_game != "" or _smoke_lockout or _smoke_dpadexit or _smoke_nav or _smoke_input or _smoke_letters or _smoke_bootfocus or _smoke_cardback or _smoke_motion or _smoke_swingprobe or _smoke_landing or _smoke_facecache or _smoke_compose or _smoke_shaderface or _smoke_smoothroll or _smoke_panelnav or _smoke_hold or _smoke_holdfield or _smoke_bulge or _smoke_detailnav or _smoke_identity or _smoke_jumpbench or _smoke_snappybench or _shot_pop_prefix != "" or _shot_strip_prefix != "" or _shot_mimic_prefix != "" or _smoke_setup_panel or _smoke_scanwall or _shot_setup_panel_path != "" or _shot_panelfit_path != "" or _smoke_tournament or _smoke_roomsubmit or _smoke_submitnav or _smoke_return or _smoke_focusfix or _smoke_backstep or _smoke_pinemhi1 or _smoke_loading or _smoke_scoremark or _smoke_pinemhi2 or _smoke_starfield) and not configured:
 		# The smoke hook prefers a real installed config (its whole
 		# point is integrating against one); seeding is only the
 		# fallback. Seeding over a real config also breaks in exports,
@@ -1930,6 +1940,8 @@ func _process(_delta: float) -> void:
 		_drive_panelnav_smoke()
 	if _smoke_hold:
 		_drive_hold_smoke()
+	if _smoke_holdfield:
+		_drive_holdfield_smoke()
 	if _smoke_bulge:
 		_drive_bulge_smoke()
 	if _smoke_detailnav:
@@ -18088,6 +18100,144 @@ func _hold_legs_async() -> void:
 	c.hold_exit_fired_unix = int(Time.get_unix_time_from_system())
 	c.save_to_disk()
 	_hold_done = true
+
+
+## --pvlds-smoke-holdfield (FIX167): the hold's
+## field-arrangement legs. See the _smoke_holdfield var for
+## the shape and the three joints it closes. The runner
+## (run_holdfield167.sh) starts the app by hand with the
+## bounce forced in; with the staged dial OFF it runs the
+## control instead and judges the watchdog's refusal line.
+func _drive_holdfield_smoke() -> void:
+	match _hf_phase:
+		0:
+			if _room != null and _room.visible and _room.wall_ready:
+				_hf_wait = 0
+				_hf_phase = 1
+			else:
+				_hf_wait += 1
+				if _hf_wait > 3600:
+					_hf_fail("holdfield: the room never came up")
+					_hf_finish()
+		1:
+			if _hf_done or _hf_control_armed:
+				return
+			_hf_wait += 1
+			if _hf_wait > 36000:
+				_hf_fail("holdfield: the legs never finished")
+				_hf_finish()
+			elif not _hf_started and _room != null and _room.wall_ready and _hf_wait >= 4:
+				_hf_started = true
+				_hf_legs_async()
+
+
+func _hf_expect(cond: bool, label: String) -> void:
+	if cond:
+		print("PVLDS HOLDFIELD SMOKE: ok - ", label)
+	else:
+		_hf_failures += 1
+		printerr("PVLDS HOLDFIELD SMOKE: FAIL - ", label)
+
+
+func _hf_fail(label: String) -> void:
+	_hf_failures += 1
+	printerr("PVLDS HOLDFIELD SMOKE: FAIL - ", label)
+
+
+func _hf_finish() -> void:
+	if _hf_failures > 0:
+		printerr("PVLDS HOLDFIELD SMOKE: FAIL (%d)" % _hf_failures)
+		get_tree().quit(1)
+	else:
+		print("PVLDS HOLDFIELD SMOKE: PASS")
+		get_tree().quit(0)
+
+
+func _hf_first_game() -> GameEntry:
+	return _scanner.games[0] if _scanner != null and not _scanner.games.is_empty() else null
+
+
+func _hf_legs_async() -> void:
+	# -- the generation leg: only the bounce's second
+	# generation can see the hint in its own environment
+	# (the runner starts gen-1 without it, forced). --
+	_hf_expect(OS.has_environment("SDL_JOYSTICK_DIRECTINPUT"),
+		"holdfield: this process is the self-bounce's second generation (the SDL hint stands in its environment)")
+	if not _config.hold_resident:
+		# -- the dial-OFF control (the runner staged the
+		# key false): launch once, prove the contract
+		# mirrors OFF, then idle - the settle must quit
+		# this process on the standing road, and the
+		# runner judges the watchdog's refusal line once
+		# it kills the stub. --
+		var game_c: GameEntry = _hf_first_game()
+		if game_c == null:
+			_hf_fail("holdfield control: no game in the library to launch")
+			_hf_done = true
+			return
+		_on_launch_requested(game_c, game_c.resolve_default_build(_state))
+		_hf_expect(_launch_pending, "holdfield control: the launch armed under a standing-OFF dial")
+		var armed_c: WatchdogContract = WatchdogContract.load_from_disk()
+		_hf_expect(armed_c != null and not armed_c.hold_resident,
+			"holdfield control: the contract mirrors the OFF dial (hold_resident=%s)" % (str(armed_c.hold_resident) if armed_c != null else "no contract"))
+		print("PVLDS HOLDFIELD SMOKE: control legs done - the settle must now quit this process; the runner judges the watchdog's refusal line")
+		_hf_control_armed = true
+		return
+	_hf_expect(_config.hold_resident,
+		"holdfield: the dial defaults ON (the staged config carries no key)")
+	var game: GameEntry = _hf_first_game()
+	if game == null:
+		_hf_fail("holdfield: no game in the library to launch")
+		_hf_done = true
+		return
+	_on_launch_requested(game, game.resolve_default_build(_state))
+	_hf_expect(_launch_pending, "holdfield: the launch armed")
+	var armed: WatchdogContract = WatchdogContract.load_from_disk()
+	_hf_expect(armed != null and armed.launcher_pid == OS.get_process_id(),
+		"holdfield: the armed contract's launcher_pid is THIS resident process (%d; the contract says %s)" % [OS.get_process_id(), str(armed.launcher_pid) if armed != null else "no contract"])
+	_hf_expect(armed != null and armed.hold_resident,
+		"holdfield: the armed contract mirrors the dial ON")
+	_hf_first_session = _launch_session_id
+	# -- ride to the settle: the launcher must HOLD. --
+	var held_hf: bool = await _hold_wait_until(func() -> bool: return _holding, 75.0)
+	_hf_expect(held_hf, "holdfield: the settle held the launcher resident (no hand-off quit)")
+	_hf_expect(_room != null and _room.is_launch_in_wait(),
+		"holdfield: the room stands frozen in the load wait behind the table")
+	# -- the table ends ON ITS OWN: the runner's stub is a
+	# plain timed sleeper and this process never kills it
+	# (the closer's death shape - after CLOSE_APP the real
+	# VPX closes itself, and the gate reads only the
+	# death). The watchdog's signal must resume the room. --
+	var resumed_hf: bool = await _hold_wait_until(func() -> bool: return not _holding, 240.0)
+	_hf_expect(resumed_hf,
+		"holdfield: the table ended on its own (no kill from this process) and the watchdog's signal resumed the room")
+	var after: WatchdogContract = WatchdogContract.load_from_disk()
+	_hf_expect(after != null and after.session_id == _hf_first_session and after.return_signalled_unix > 0 and after.session_state == "returned",
+		"holdfield: the contract carries the return (session %d, state %s, stamp %d)" % [_hf_first_session, after.session_state if after != null else "none", after.return_signalled_unix if after != null else -1])
+	_hf_expect(_room != null and not _room.is_launch_in_wait(),
+		"holdfield: the room stands unfrozen after the resume")
+	_hf_expect(not _intentional_launch_exit,
+		"holdfield: the intentional-exit flag reset at the resume")
+	# -- second launch: the hold re-arms in the field
+	# arrangement too. --
+	_on_launch_requested(game, game.resolve_default_build(_state))
+	_hf_expect(_launch_pending and _launch_session_id > _hf_first_session,
+		"holdfield: the second launch armed a fresh session (%d after %d)" % [_launch_session_id, _hf_first_session])
+	var held2_hf: bool = await _hold_wait_until(func() -> bool: return _holding, 75.0)
+	_hf_expect(held2_hf, "holdfield: the second settle held too")
+	# -- the exit leg: stamp the hold-exit as the
+	# watchdog's gesture watcher would during play. The
+	# app must disarm ("hold exit") and quit; the runner
+	# judges the contract, the exit, and the watchdog log
+	# (signalled, never relaunched). --
+	if _hf_failures == 0:
+		print("PVLDS HOLDFIELD SMOKE: field-arrangement legs PASS - arming the hold-exit leg; the runner judges the disarm + exit + watchdog log")
+	else:
+		printerr("PVLDS HOLDFIELD SMOKE: field-arrangement legs FAIL (%d) - arming the hold-exit leg anyway" % _hf_failures)
+	var c: WatchdogContract = WatchdogContract.load_from_disk()
+	c.hold_exit_fired_unix = int(Time.get_unix_time_from_system())
+	c.save_to_disk()
+	_hf_done = true
 
 
 ## --pvlds-smoke-bulge (FIX166): the wall bulge's
