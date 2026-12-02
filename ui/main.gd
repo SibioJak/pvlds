@@ -184,6 +184,9 @@ var _xr_tried: bool = false
 var _launch_service: LaunchService = null
 var _intentional_launch_exit: bool = false ## quitting FOR a launch must not disarm the watchdog
 var _hold_nc_neverquit: bool = false ## FIX165 HOLD TEST: PVLDS_HOLD_NC=neverquit - _settle_launch still marks the session live but SKIPS the hand-off quit, so this launcher stays resident, room up and XR session alive, for the whole session (the loads consult's Q1 experiment). FIX166: the seam survives as a bench force-on only - the product switch is the config's hold_resident dial, and the witness below is permanent.
+var _hold_nc_staylit: bool = false ## FIX169: PVLDS_HOLD_NC=staylit - the hold stands but darkness never engages (the pre-FIX169 full-rate lit hold), so the darkness machinery is convictable by its absence on the bench and the field can A/B.
+var _hold_dark: bool = false ## FIX169: the resident is dark for the hold - the root viewport's updates stand DISABLED (no draw exists, so no XR frame is submitted) and the main loop's iteration rate stands capped, for exactly the hold's span. Engaged in _settle_launch's stay branch, released as _resume_from_hold's first step.
+var _hold_dark_prev_max_fps: int = 0 ## FIX169: Engine.max_fps as it stood when darkness engaged - restored verbatim at the re-light.
 var _holding: bool = false ## FIX166: the launcher is holding a live table session resident (the stay-in-VR hold): the settle succeeded with residency in force, the room stands frozen behind the table, and _poll_hold watches the contract for the session's return signal or a hold-exit stamp.
 var _holding_session_id: int = 0 ## FIX166: the contract session the hold belongs to - the return stamp is only ever read against this session (the contract's stamps are session-scoped by the arm's clear).
 var _holding_game: GameEntry = null ## FIX166: the game the held session is playing - the resume hands it to the room's end_launch_resumed.
@@ -689,6 +692,14 @@ var _hf_control_armed: bool = false ## the holdfield control legs armed the laun
 var _hf_failures: int = 0 ## the holdfield smoke's failed-leg count
 var _hf_wait: int = 0 ## the holdfield smoke's driver frame counter
 var _hf_first_session: int = 0 ## the holdfield smoke's first held session id
+var _smoke_holddark: bool = false ## --pvlds-smoke-holddark: FIX169 - the dark resident's legs. The hold smoke's arrangement (stub "VPX", real watchdog, the real launch road) with the darkness judged in the hold: at the settle the resident must go dark (the root viewport's drawn frame stands byte-frozen while the recorder's beats and the main loop keep advancing at the capped rate), the staged return signal is consumed out of the dark and the resume re-lights (the drawn frame moves again); a second hold re-darkens and leaves through the hold-exit leg, which the RUNNER judges. Under PVLDS_HOLD_NC=staylit the same legs must read the opposite render story (never dark, frame moving through the hold) - the machinery convicted by its absence.
+var _hd_phase: int = 0 ## the holddark smoke's driver phase
+var _hd_started: bool = false ## the holddark smoke's legs are running (async)
+var _hd_done: bool = false ## the holddark smoke's resume legs are finished (the exit leg is the runner's to judge)
+var _hd_failures: int = 0 ## the holddark smoke's failed-leg count
+var _hd_wait: int = 0 ## the holddark smoke's driver frame counter - also its iteration-rate probe: the driver runs from _process, so its advance across a timed window IS the main loop's rate
+var _hd_stub_pid: int = -1 ## the holddark smoke's current stub "VPX" process id
+var _hd_first_session: int = 0 ## the holddark smoke's first held session id
 var _smoke_panelnav: bool = false ## --pvlds-smoke-panelnav: FIX164 §3 - the SETUP panel's pad-navigation legs. Boots on the landing fixture, raises the panel, and walks it with REAL stick input (InputEventJoypadMotion fed through the Input singleton -> the room's own poll -> _move_focus): LEFT/RIGHT crosses at each of the four pair rows, the column runs and the full-width ladder obey the panel's graph law (see RoomView._setup_move_focus), every one of the 12 buttons is reached from the entry focus in one no-seating tour, and focus never leaves the panel's stops. (FIX166: the tour and ladder legs cover the paired last row - VRSTICKS | STAY IN VR - and the remembered-side crossings onto it.) PVLDS_SETUPNAV_NC=oldwalk restores the projection walk: the crossing and ladder legs must fail by name
 var _pn_phase: int = 0
 var _pn_failures: int = 0
@@ -1155,6 +1166,8 @@ func _ready() -> void:
 		_smoke_hold = true
 	if user_args.has("--pvlds-smoke-holdfield"):
 		_smoke_holdfield = true
+	if user_args.has("--pvlds-smoke-holddark"):
+		_smoke_holddark = true
 	if user_args.has("--pvlds-smoke-bulge"):
 		_smoke_bulge = true
 	if user_args.has("--pvlds-smoke-detailnav"):
@@ -1209,6 +1222,7 @@ func _ready() -> void:
 	# _hold_nc_neverquit. FIX166: a bench force-on only; the
 	# product switch is the config's hold_resident dial.
 	_hold_nc_neverquit = OS.get_environment("PVLDS_HOLD_NC") == "neverquit"
+	_hold_nc_staylit = OS.get_environment("PVLDS_HOLD_NC") == "staylit"
 	# FIX168: the XR session witness is APPEND-ONLY across
 	# boots - the boot line below is the marker between
 	# runs, appended like every other line. (FIX166
@@ -1221,6 +1235,8 @@ func _ready() -> void:
 	_xr_witness_log("witness open: app boot")
 	if _hold_nc_neverquit:
 		_xr_witness_log("hold seam: PVLDS_HOLD_NC=neverquit forces residency on (bench seam; the dial is the product switch)")
+	if _hold_nc_staylit:
+		_xr_witness_log("hold seam: PVLDS_HOLD_NC=staylit - the hold stands lit, FIX169 darkness never engages (bench/field A/B seam)")
 	# The graduation's world-lock negative-control seam
 	# (PVLDS_BG_NC=drum): parents the background stack to the
 	# drum so the graduation smoke's lock leg fails by name.
@@ -1514,7 +1530,7 @@ func _ready() -> void:
 		_seeded_dummy = true
 		_seed_dummy_config()
 		configured = true
-	elif (_smoke_launch_game != "" or _smoke_lockout or _smoke_dpadexit or _smoke_nav or _smoke_input or _smoke_letters or _smoke_bootfocus or _smoke_cardback or _smoke_motion or _smoke_swingprobe or _smoke_landing or _smoke_facecache or _smoke_compose or _smoke_shaderface or _smoke_smoothroll or _smoke_panelnav or _smoke_hold or _smoke_holdfield or _smoke_bulge or _smoke_detailnav or _smoke_identity or _smoke_jumpbench or _smoke_snappybench or _shot_pop_prefix != "" or _shot_strip_prefix != "" or _shot_mimic_prefix != "" or _smoke_setup_panel or _smoke_scanwall or _shot_setup_panel_path != "" or _shot_panelfit_path != "" or _smoke_tournament or _smoke_roomsubmit or _smoke_submitnav or _smoke_return or _smoke_focusfix or _smoke_backstep or _smoke_pinemhi1 or _smoke_loading or _smoke_scoremark or _smoke_pinemhi2 or _smoke_starfield) and not configured:
+	elif (_smoke_launch_game != "" or _smoke_lockout or _smoke_dpadexit or _smoke_nav or _smoke_input or _smoke_letters or _smoke_bootfocus or _smoke_cardback or _smoke_motion or _smoke_swingprobe or _smoke_landing or _smoke_facecache or _smoke_compose or _smoke_shaderface or _smoke_smoothroll or _smoke_panelnav or _smoke_hold or _smoke_holdfield or _smoke_holddark or _smoke_bulge or _smoke_detailnav or _smoke_identity or _smoke_jumpbench or _smoke_snappybench or _shot_pop_prefix != "" or _shot_strip_prefix != "" or _shot_mimic_prefix != "" or _smoke_setup_panel or _smoke_scanwall or _shot_setup_panel_path != "" or _shot_panelfit_path != "" or _smoke_tournament or _smoke_roomsubmit or _smoke_submitnav or _smoke_return or _smoke_focusfix or _smoke_backstep or _smoke_pinemhi1 or _smoke_loading or _smoke_scoremark or _smoke_pinemhi2 or _smoke_starfield) and not configured:
 		# The smoke hook prefers a real installed config (its whole
 		# point is integrating against one); seeding is only the
 		# fallback. Seeding over a real config also breaks in exports,
@@ -1979,6 +1995,8 @@ func _process(_delta: float) -> void:
 		_drive_hold_smoke()
 	if _smoke_holdfield:
 		_drive_holdfield_smoke()
+	if _smoke_holddark:
+		_drive_holddark_smoke()
 	if _smoke_bulge:
 		_drive_bulge_smoke()
 	if _smoke_detailnav:
@@ -3761,6 +3779,7 @@ func _settle_launch(ok: bool, reason: String) -> void:
 			_holding_game = game
 			_hold_poll_msec = 0
 			_hold_rec_begin() ## FIX168: the recorder stands for exactly the hold's span
+			_hold_go_dark() ## FIX169: the resident goes dark for the hold (no-op under the staylit seam)
 			print("PVLDS LAUNCH: HOLD (stay in VR): staying resident for the whole session; the return comes through the contract")
 		else:
 			get_tree().quit()
@@ -3884,6 +3903,64 @@ func _hold_rec_end(reason: String) -> void:
 	_hold_rec_file = null
 
 
+## FIX169: the dark resident. The FIX168 recorder convicted
+## the resident's silent death in place and time: the main
+## loop stops between frames ~2.4 s into the hold, in the
+## frame path, while the resident submits XR frames at full
+## rate into a runtime VPX's session owns (the session-state
+## call was acquitted - its brackets closed). So for exactly
+## the hold's span the resident stops submitting: the root
+## viewport's updates stand DISABLED, and XR frame
+## submission - a product of that viewport's draw - has no
+## draw to ride on. The session, the interface, use_xr and
+## the desktop window are untouched; only the draw stops.
+## What the hold still needs lives in _process, which the
+## main loop keeps calling with no draw at all (bench probe,
+## before this code was written: the viewport texture stood
+## byte-identical across 2.5 s dark while _process advanced
+## 17k calls) - the contract poll and the recorder's
+## heartbeat stand. One cost the probe also named: with no
+## draw to pace it, the loop SPINS (~6,800 iterations/s), so
+## darkness caps Engine.max_fps at 10 for its span - the
+## poll's own throttle is 250 ms and the watchdog ticks at
+## 400 ms, so a ~100 ms iteration still consumes the return
+## signal promptly, and the resident stops burning a core
+## beside the table it is holding for. Both settings restore
+## verbatim at the re-light (_hold_relight, _resume_from_
+## hold's first step). The staylit NC seam keeps the old
+## full-rate lit hold for bench conviction and field A/B.
+func _hold_go_dark() -> void:
+	if _hold_dark:
+		return
+	if _hold_nc_staylit:
+		_xr_witness_log("MARK hold dark: SKIPPED (PVLDS_HOLD_NC=staylit - the lit hold stands for A/B)")
+		print("PVLDS HOLD DARK: skipped (staylit seam) - the hold stands lit")
+		return
+	_hold_dark_prev_max_fps = Engine.max_fps
+	RenderingServer.viewport_set_update_mode(get_viewport().get_viewport_rid(), RenderingServer.VIEWPORT_UPDATE_DISABLED)
+	Engine.max_fps = 10
+	_hold_dark = true
+	_hold_rec_mark("dark engaged (root viewport updates disabled; iteration capped at 10/s)")
+	_xr_witness_log("MARK hold dark: engaged - no XR frames will be submitted for this hold; the contract poll and the recorder heartbeat stand")
+	print("PVLDS HOLD DARK: engaged (viewport updates disabled, iteration capped)")
+
+
+## FIX169: the re-light - the dark hold's other bound. The
+## viewport draws again and the iteration cap lifts, both
+## restored to exactly what _hold_go_dark found, BEFORE the
+## FIX166 resume body runs: the room's first resumed frame
+## is a drawn frame. Inert unless darkness stands (a
+## staylit hold, or a resume somehow reached unheld).
+func _hold_relight() -> void:
+	if not _hold_dark:
+		return
+	RenderingServer.viewport_set_update_mode(get_viewport().get_viewport_rid(), RenderingServer.VIEWPORT_UPDATE_ALWAYS)
+	Engine.max_fps = _hold_dark_prev_max_fps
+	_hold_dark = false
+	_xr_witness_log("MARK hold dark: released (resume) - the viewport draws again")
+	print("PVLDS HOLD DARK: released - the room is lit again")
+
+
 ## FIX166: the held session ended and the watchdog signalled
 ## the return - the room resumes IN PLACE, the cold-boot
 ## return's composition run by the process that never left:
@@ -3901,6 +3978,7 @@ func _hold_rec_end(reason: String) -> void:
 ## consumption defers to its close: the origin seats wall
 ## focus, and the detail owns the room while it stands.
 func _resume_from_hold() -> void:
+	_hold_relight() ## FIX169: the dark hold ends - the viewport draws again before the room's resume runs (the FIX166 body below is verbatim)
 	var game: GameEntry = _holding_game
 	var sid: int = _holding_session_id
 	_holding = false
@@ -18336,6 +18414,140 @@ func _hf_legs_async() -> void:
 	c.hold_exit_fired_unix = int(Time.get_unix_time_from_system())
 	c.save_to_disk()
 	_hf_done = true
+
+
+## --pvlds-smoke-holddark (FIX169): the dark resident's
+## legs. See the _smoke_holddark var for the shape. The
+## render story is judged by the viewport's own drawn
+## frame, read back as bytes: a dark hold's frame is
+## byte-frozen (no draw exists - the bench probe's proof,
+## carried into the product), a lit hold's frame moves
+## (the starfield drifts at its standing rate), and a
+## resumed room's frame moves again.
+func _drive_holddark_smoke() -> void:
+	match _hd_phase:
+		0:
+			if _room != null and _room.visible and _room.wall_ready:
+				_hd_wait = 0
+				_hd_phase = 1
+			else:
+				_hd_wait += 1
+				if _hd_wait > 3600:
+					_hd_fail("holddark: the room never came up")
+					_hd_finish()
+		1:
+			_hd_wait += 1
+			if _hd_wait > 21600:
+				_hd_fail("holddark: the legs never finished (or the hold-exit stamp was never consumed)")
+				_hd_finish()
+			elif _hd_done:
+				return ## the exit leg is armed; a healthy app leaves through its disarm within a poll or two
+			elif not _hd_started and _room != null and _room.wall_ready and _hd_wait >= 4:
+				_hd_started = true
+				_hd_legs_async()
+
+
+func _hd_expect(cond: bool, label: String) -> void:
+	if cond:
+		print("  ok - holddark smoke: ", label)
+	else:
+		_hd_fail(label)
+
+
+func _hd_fail(label: String) -> void:
+	_hd_failures += 1
+	printerr("  FAIL - holddark smoke: ", label)
+
+
+func _hd_finish() -> void:
+	# The failure exit only: the pass road ends by arming
+	# the hold-exit leg and letting the app leave through
+	# its own disarm (the runner reads the verdict lines).
+	if _hd_failures > 0:
+		printerr("PVLDS HOLDDARK SMOKE: FAIL (%d)" % _hd_failures)
+		get_tree().quit(1)
+
+
+func _hd_frame_bytes() -> PackedByteArray:
+	var img: Image = get_viewport().get_texture().get_image()
+	return img.get_data() if img != null else PackedByteArray()
+
+
+func _hd_legs_async() -> void:
+	var staylit: bool = _hold_nc_staylit
+	_hd_expect(_config != null and _config.hold_resident,
+		"holddark: the dial defaults ON (the staged config carries no key)")
+	var game: GameEntry = _scanner.games[0] if _scanner != null and not _scanner.games.is_empty() else null
+	_hd_expect(game != null, "holddark: the fixture library has a game to launch")
+	if game == null:
+		_hd_done = true
+		_hd_finish()
+		return
+	var build: TableBuild = game.resolve_default_build(_state)
+	# -- Launch 1: the real road, to the settle's hold. --
+	_on_launch_requested(game, build)
+	_hd_expect(_launch_pending, "holddark: the launch armed (the load wait stands)")
+	_hd_first_session = _launch_session_id
+	var held: bool = await _hold_wait_until(func() -> bool: return _holding, 75.0)
+	_hd_expect(held, "holddark: the settle held - the launcher stayed resident")
+	# -- The dark span: the frame, the beats, the rate. --
+	if staylit:
+		_hd_expect(not _hold_dark, "holddark: the staylit seam kept darkness off (the lit hold stands)")
+	else:
+		_hd_expect(_hold_dark, "holddark: the settle engaged darkness for the hold")
+	var beats0: int = _hold_rec_beats
+	var iter0: int = _hd_wait
+	var frame_a: PackedByteArray = _hd_frame_bytes()
+	await get_tree().create_timer(2.6).timeout
+	var frame_b: PackedByteArray = _hd_frame_bytes()
+	var iter_rate: float = float(_hd_wait - iter0) / 2.6
+	if staylit:
+		_hd_expect(frame_a != frame_b, "holddark: the lit hold's drawn frame keeps moving (darkness absent, by the seam)")
+	else:
+		_hd_expect(frame_a == frame_b, "holddark: the dark hold's drawn frame stands byte-frozen across 2.6s (no draw, so no XR submission)")
+		_hd_expect(_hold_rec_beats > beats0, "holddark: the recorder's beats advanced across the dark span (%d -> %d) - the heartbeat survives darkness" % [beats0, _hold_rec_beats])
+		_hd_expect(iter_rate > 2.0 and iter_rate < 40.0, "holddark: the main loop ticks at the capped rate while dark (%.1f/s; poll + heartbeat stand, no spin)" % iter_rate)
+	# -- The return, consumed out of the dark: kill the
+	# table; the REAL watchdog signals; the room resumes
+	# and re-lights. --
+	var live: WatchdogContract = WatchdogContract.load_from_disk()
+	_hd_stub_pid = live.game_pid
+	_hd_expect(_hd_stub_pid > 0 and DirAccess.dir_exists_absolute("/proc/%d" % _hd_stub_pid),
+		"holddark: the table (stub) is still running - the session is live")
+	OS.kill(_hd_stub_pid)
+	var resumed: bool = await _hold_wait_until(func() -> bool: return not _holding, 30.0)
+	_hd_expect(resumed, "holddark: the watchdog's return signal was consumed (out of the dark) and the room resumed")
+	_hd_expect(not _hold_dark, "holddark: the resume re-lit the resident (darkness released)")
+	var after: WatchdogContract = WatchdogContract.load_from_disk()
+	_hd_expect(after.session_id == _hd_first_session and after.return_signalled_unix > 0 and after.session_state == "returned",
+		"holddark: the contract shows the return (stamp standing, state returned)")
+	_hd_expect(_room != null and not _room.is_launch_in_wait(),
+		"holddark: the room unfroze - the load wait is over")
+	_hd_expect(not _intentional_launch_exit,
+		"holddark: the intentional-exit flag reset at the resume")
+	var frame_c: PackedByteArray = _hd_frame_bytes()
+	await get_tree().create_timer(1.4).timeout
+	var frame_d: PackedByteArray = _hd_frame_bytes()
+	_hd_expect(frame_c != frame_d, "holddark: the resumed room's drawn frame moves again (rendering restored)")
+	# -- Launch 2: the hold re-arms, and re-darkens. --
+	_on_launch_requested(game, build)
+	_hd_expect(_launch_pending and _launch_session_id > _hd_first_session,
+		"holddark: the second launch armed under a new session")
+	var held2: bool = await _hold_wait_until(func() -> bool: return _holding, 75.0)
+	_hd_expect(held2, "holddark: the second settle held too")
+	_hd_expect(_hold_dark != staylit, "holddark: the second hold's darkness stands as the mode demands (dark=%s, staylit=%s)" % [_hold_dark, staylit])
+	# -- The exit leg: stamp the hold-exit as the
+	# watchdog's gesture watcher would during play - out
+	# of a DARK hold this round. The app must disarm
+	# ("hold exit") and quit; the runner judges. --
+	if _hd_failures == 0:
+		print("PVLDS HOLDDARK SMOKE: dark-hold legs PASS - arming the hold-exit leg; the runner judges the disarm + exit")
+	else:
+		printerr("PVLDS HOLDDARK SMOKE: dark-hold legs FAIL (%d) - arming the hold-exit leg anyway" % _hd_failures)
+	var c: WatchdogContract = WatchdogContract.load_from_disk()
+	c.hold_exit_fired_unix = int(Time.get_unix_time_from_system())
+	c.save_to_disk()
+	_hd_done = true
 
 
 ## --pvlds-smoke-bulge (FIX166): the wall bulge's
