@@ -1002,6 +1002,20 @@ static var debug_gf13_nc: String = ""
 ## engage - so the submitnav smoke's "one step to SEND"
 ## legs fail by name. Empty in every real run.
 static var debug_submitnav_nc: String = ""
+## Negative-control seam for the FIX164 round (the harness
+## env PVLDS_SETUPNAV_NC, set by Main before any room
+## exists): "oldwalk" restores the projection walk on the
+## SETUP panel - the panel's focus graph edges never
+## engage - so the panelnav smoke's crossing and ladder
+## legs fail by name. Empty in every real run.
+static var debug_setupnav_nc: String = ""
+## Negative-control seam for the FIX164 round (the harness
+## env PVLDS_DETAILNAV_NC, set by Main before any room
+## exists): "oldwalk" restores the projection walk on the
+## detail view - its layout graph never engages - so the
+## detailnav smoke's geography legs fail by name. Empty in
+## every real run.
+static var debug_detailnav_nc: String = ""
 ## Negative-control seam for the SUBMITPANEL round (the
 ## harness env PVLDS_SUBMITPANEL_NC, set by Main before any
 ## room exists): "nofetch" - the post-submit read-back
@@ -1289,6 +1303,7 @@ var _setup_panel_watcher_btn: ClickableQuad = null ## PINEMHI2 (Part B): PINEMHI
 var _setup_panel_arrows_btn: ClickableQuad = null ## FIX122: EDGE ARROWS: ON/OFF - the edge-scroll chevron dial, a full-width row under the watcher row (OFF by default - the player hates the chevrons)
 var _edge_arrows: bool = false ## FIX122: the dial's standing value, pushed by Main from the config (set_edge_arrows); a press flips it here and reports via edge_arrows_toggled - Main owns the save
 var _setup_panel_vrsticks_btn: ClickableQuad = null ## FIX160: VR STICKS SCROLL WALL: ON/OFF - the VR-controller scroll dial, a full-width row under the arrows row (ON by default - Chris's ruling: the guard carries the bump fix, the dial is the player's own off)
+var _setup_last_side: int = 0 ## FIX164: the SETUP ladder's remembered side (0 = left, 1 = right): the side of the last pair button focus stood on, kept current in _set_focused (the one door every landing passes through, pointer clicks included) and seeded LEFT at panel open. UP out of the full-width rows returns to the row-4 button on this side - climbing out of the ladder returns you to the column you descended from
 var _vr_stick_scroll: bool = true ## FIX160: the dial's standing value, pushed by Main from the config (set_vr_stick_scroll); a press flips it here and reports via vr_stick_scroll_toggled - Main owns the save. The room also pushes it into the pointer rig, where the gate lives
 var _setup_btn_tex: Dictionary = {} ## ENDGAME (Part B): panel button quad -> [rest_tex, lifted_tex] - both dresses rendered at fill time, swapped on focus (the strip's discipline: the material change must never wait on a render)
 var _setup_btn_home: Dictionary = {} ## ENDGAME (Part B): panel button quad -> its built position; the focused button lifts toward the eye off this home
@@ -9106,6 +9121,18 @@ func _refresh_focusables() -> void:
 
 func _set_focused(q: ClickableQuad) -> void:
 	_focused = q
+	# FIX164: the SETUP ladder's remembered side rides this
+	# one door - every landing on a pair button (stick step,
+	# cycle, pointer click) records its side, so UP out of
+	# the full-width rows can return to the column the
+	# player descended from (see _setup_move_focus).
+	if q != null:
+		if q == _setup_panel_scan_btn or q == _setup_panel_wovp_paste_btn \
+				or q == _setup_panel_stars_btn or q == _setup_panel_ipdb_btn:
+			_setup_last_side = 0
+		elif q == _setup_panel_dl_btn or q == _setup_panel_wovp_test_btn \
+				or q == _setup_panel_motion_btn or q == _setup_panel_back_btn:
+			_setup_last_side = 1
 	_refresh_quad_states()
 	# ROOMSUBMIT: on the submit panel, focus IS the verify
 	# step - the focused thumb's shot stands large. This is
@@ -11472,6 +11499,7 @@ func show_setup_panel() -> void:
 		ClickableQuad.face_point(_setup_panel, EYE)
 		_inert_room_quads()
 	_refresh_focusables()
+	_setup_last_side = 0 ## FIX164: the ladder's remembered side seeds LEFT at panel open (the entry seat is SCAN, the left column's head)
 	_set_focused(_setup_panel_scan_btn)
 	_request_setup_panel_render(true)
 
@@ -14654,7 +14682,172 @@ func _submit_move_focus(dir: Vector2) -> void:
 				_set_focused(_submit_thumb_quads[0])
 
 
+## FIX164: the SETUP panel's focus graph (the SUBMITNAV
+## cure, mirrored): the panel is a ladder of seven rows -
+## four pair rows over three full-width rows -
+##   [SCAN | DOWNLOAD]  [PASTE | TEST]  [STARS | MOTION]
+##   [IPDB | BACK]      [WATCHER]       [ARROWS]  [VRSTICKS]
+## LEFT/RIGHT inside a pair swaps partners; on a full-width
+## row it stays (no wrap, no jump). DOWN keeps the side:
+## pair row -> same side, next pair row; either row-4
+## button -> WATCHER; WATCHER -> ARROWS -> VRSTICKS ->
+## stay. UP keeps the side: pair row -> same side, previous
+## pair row; the top pair row stays; VRSTICKS -> ARROWS ->
+## WATCHER -> the row-4 button on the remembered side
+## (_setup_last_side, tracked in _set_focused, seeded LEFT
+## at panel open) - climbing out of the ladder returns you
+## to the column you descended from. Rows are built from
+## the panel's button vars in layout order, never screen
+## positions, so the view can never enter the equation.
+## Drawn focus == real focus holds by construction: every
+## landing goes through _set_focused.
+func _setup_move_focus(dir: Vector2) -> void:
+	var pairs: Array = [
+		[_setup_panel_scan_btn, _setup_panel_dl_btn],
+		[_setup_panel_wovp_paste_btn, _setup_panel_wovp_test_btn],
+		[_setup_panel_stars_btn, _setup_panel_motion_btn],
+		[_setup_panel_ipdb_btn, _setup_panel_back_btn],
+	]
+	var full: Array = [_setup_panel_watcher_btn, _setup_panel_arrows_btn, _setup_panel_vrsticks_btn]
+	var horizontal: bool = absf(dir.x) > 0.5
+	# Locate the standing focus: a pair seat (row, side) or
+	# a full-width rung.
+	var prow: int = -1
+	var pside: int = -1
+	for r: int in range(pairs.size()):
+		for s: int in range(2):
+			if pairs[r][s] != null and pairs[r][s] == _focused:
+				prow = r
+				pside = s
+	var frung: int = -1
+	if prow < 0:
+		for f: int in range(full.size()):
+			if full[f] != null and full[f] == _focused:
+				frung = f
+	if prow < 0 and frung < 0:
+		return ## focus stands outside the ladder (cannot happen while the panel owns the room); stay
+	if horizontal:
+		if prow >= 0:
+			var partner: ClickableQuad = pairs[prow][1 - pside] as ClickableQuad
+			if partner != null:
+				_set_focused(partner)
+		return
+	if dir.y > 0.5: ## DOWN
+		if prow >= 0:
+			if prow < pairs.size() - 1:
+				var next: ClickableQuad = pairs[prow + 1][pside] as ClickableQuad
+				if next != null:
+					_set_focused(next)
+			elif full[0] != null:
+				_set_focused(full[0])
+		elif frung >= 0 and frung < full.size() - 1:
+			var nfull: ClickableQuad = full[frung + 1] as ClickableQuad
+			if nfull != null:
+				_set_focused(nfull)
+	elif dir.y < -0.5: ## UP
+		if prow >= 0:
+			if prow > 0:
+				var prev: ClickableQuad = pairs[prow - 1][pside] as ClickableQuad
+				if prev != null:
+					_set_focused(prev)
+		elif frung > 0:
+			var pfull: ClickableQuad = full[frung - 1] as ClickableQuad
+			if pfull != null:
+				_set_focused(pfull)
+		elif frung == 0:
+			var home: ClickableQuad = pairs[pairs.size() - 1][_setup_last_side] as ClickableQuad
+			if home != null:
+				_set_focused(home)
+
+
+## FIX164: the detail view's focus graph, derived at move
+## time from the layout the view itself constructed - the
+## standing clickables' local positions and sizes, the very
+## numbers DetailView._rebuild assigns (no second map that
+## can drift, and no camera: the projection walk's view
+## dependence is what convicted it here). The law:
+## - Stops are the pick-enabled clickables (the big art and
+##   the info block are display surfaces, pick_enabled =
+##   false - never landing targets, exactly as the walk
+##   treated them). The seated first stop (the art, seated
+##   by the _move_focus head's law) departs by the same law
+##   from its own position and span.
+## - LEFT/RIGHT: the candidate's centre must stand strictly
+##   on that side AND its centre height must ride the
+##   current stop's own vertical span - a visual row.
+##   UP/DOWN: strictly above/below (the view's local +y is
+##   up; the step's dir.y arrives screen-signed, so UP
+##   seeks +y) AND the candidate's centre must ride the
+##   current stop's horizontal span - a visual column. The
+##   nearest centre wins; ties go to the earlier stop in
+##   get_clickables() order. No candidate: stay.
+## - A focus left naming a quad the view has since rebuilt
+##   away (DetailView._rebuild recreates every quad on a
+##   selection or a favourite toggle) is re-seated on the
+##   view's first stop - the _move_focus head's own law -
+##   and the step goes no further. Without this, the
+##   play-once / make-default stops that a selection MAKES
+##   APPEAR could never be reached by the pad at all.
+func _detail_move_focus(dir: Vector2) -> void:
+	if _detail == null:
+		return
+	var stops: Array[ClickableQuad] = _detail.get_clickables()
+	if _focused == null or not is_instance_valid(_focused) or not stops.has(_focused):
+		_refresh_focusables()
+		if not _focusables.is_empty():
+			_set_focused(_focusables[0])
+		return
+	var horizontal: bool = absf(dir.x) > 0.5
+	var from_centre: Vector2 = Vector2(_focused.position.x, _focused.position.y)
+	var from_size: Vector2 = _focused.quad_size()
+	var best: ClickableQuad = null
+	var best_dist: float = INF
+	for q: ClickableQuad in stops:
+		if q == _focused or not q.visible or not q.pick_enabled:
+			continue
+		var centre: Vector2 = Vector2(q.position.x, q.position.y)
+		var delta: Vector2 = centre - from_centre
+		if horizontal:
+			if absf(delta.x) < 0.001 or signf(delta.x) != signf(dir.x):
+				continue
+			if centre.y < from_centre.y - from_size.y * 0.5 or centre.y > from_centre.y + from_size.y * 0.5:
+				continue
+		else:
+			# The view's local +y is up; the step arrives
+			# screen-signed (UP is dir.y < 0).
+			if dir.y < 0.0:
+				if delta.y < 0.001:
+					continue
+			elif delta.y > -0.001:
+				continue
+			if centre.x < from_centre.x - from_size.x * 0.5 or centre.x > from_centre.x + from_size.x * 0.5:
+				continue
+		var dist: float = delta.length()
+		if dist < best_dist:
+			best_dist = dist
+			best = q
+	if best != null:
+		_set_focused(best)
+
+
 func _move_focus(dir: Vector2) -> void:
+	# FIX164: a rebuild behind the focus (the detail view
+	# rebuilds every quad on a selection or a favourite
+	# toggle) leaves _focused naming a freed quad and
+	# _focusables holding its freed siblings - the head
+	# below would re-seat the first of those corpses and
+	# the stick would die on it. Refresh first, so the
+	# re-seat lands on a standing quad; the null is local
+	# to this call (the head re-seats before returning).
+	# The test is is_instance_valid alone, never a null
+	# comparison: a freed instance compares == null in
+	# Godot 4, so a "!= null" guard reads the corpse as
+	# absent and the refresh never runs - the exact trap
+	# this block exists to disarm (convicted by the
+	# detailnav smoke's post-selection legs).
+	if not is_instance_valid(_focused):
+		_refresh_focusables()
+		_focused = null
 	if _focusables.is_empty():
 		return
 	if _focused == null or not _focusables.has(_focused):
@@ -14674,6 +14867,28 @@ func _move_focus(dir: Vector2) -> void:
 	# one-step legs fail by name.
 	if _submit_panel_up and debug_submitnav_nc != "oldwalk":
 		_submit_move_focus(dir)
+		return
+	# FIX164: while the SETUP panel stands, its focus moves
+	# on the ladder edges above, never the projection walk -
+	# the walk's scoring convicted on this panel in step 0
+	# (a near diagonal beats the straight pair crossing:
+	# IPDB -RIGHT-> WATCHER over BACK). The NC seam
+	# (PVLDS_SETUPNAV_NC=oldwalk) skips the edges so the
+	# panelnav smoke's crossing and ladder legs fail by
+	# name.
+	if _setup_panel_up and debug_setupnav_nc != "oldwalk":
+		_setup_move_focus(dir)
+		return
+	# FIX164: the detail view moves on its layout graph the
+	# same way - the census found it riding the walk with
+	# 8+ stops, focus seating on the first stick step and
+	# the walk's scoring carrying it from there (step 0's
+	# probe: art -> row -> play -> back -> fav, by
+	# projection, not geography). The NC seam
+	# (PVLDS_DETAILNAV_NC=oldwalk) skips the graph so the
+	# detailnav smoke's geography legs fail by name.
+	if _mode == "detail" and debug_detailnav_nc != "oldwalk":
+		_detail_move_focus(dir)
 		return
 	# The drum's own stepping (DOME5's navigation): while a
 	# CARD holds focus, a sideways step moves one COLUMN along

@@ -655,6 +655,18 @@ var _sr_captured: bool = false
 var _sr_roll_saw: bool = false
 var _sr_roll_never: bool = true
 var _sr_start_col: int = -1
+var _smoke_panelnav: bool = false ## --pvlds-smoke-panelnav: FIX164 §3 - the SETUP panel's pad-navigation legs. Boots on the landing fixture, raises the panel, and walks it with REAL stick input (InputEventJoypadMotion fed through the Input singleton -> the room's own poll -> _move_focus): LEFT/RIGHT crosses at each of the four pair rows, the column runs and the full-width ladder obey the panel's graph law (see RoomView._setup_move_focus), every one of the 11 buttons is reached from the entry focus in one no-seating tour, and focus never leaves the panel's stops. PVLDS_SETUPNAV_NC=oldwalk restores the projection walk: the crossing and ladder legs must fail by name
+var _pn_phase: int = 0
+var _pn_failures: int = 0
+var _pn_wait: int = 0
+var _pn_started: bool = false
+var _pn_done: bool = false
+var _smoke_detailnav: bool = false ## --pvlds-smoke-detailnav: FIX164 (widened) - the detail view's pad-navigation legs. Boots on the landing fixture, opens the detail view on a one-build game, and walks it with REAL stick input: focus stands null on open, the first step seats the art (the standing law), and every move after follows the view's layout graph (see RoomView._detail_move_focus) - the convicted path art -> row -> play -> back -> fav now by geography, sideways stays where the visual row holds no second stop, and every standing stop is reached. A multi-build game (when the fixture holds one) adds the row-descent legs and the play-once / make-default stops a selection makes appear. PVLDS_DETAILNAV_NC=oldwalk restores the projection walk: the geography legs must fail by name
+var _dn_phase: int = 0
+var _dn_failures: int = 0
+var _dn_wait: int = 0
+var _dn_started: bool = false
+var _dn_done: bool = false
 var _id_phase: int = 0
 var _id_manifest: Array = []
 var _id_manifest_loaded: bool = false
@@ -1101,6 +1113,10 @@ func _ready() -> void:
 		_smoke_shaderface = true
 	if user_args.has("--pvlds-smoke-smoothroll"):
 		_smoke_smoothroll = true
+	if user_args.has("--pvlds-smoke-panelnav"):
+		_smoke_panelnav = true
+	if user_args.has("--pvlds-smoke-detailnav"):
+		_smoke_detailnav = true
 	if user_args.has("--pvlds-smoke-identity"):
 		_smoke_identity = true
 	if user_args.has("--pvlds-smoke-phantom"):
@@ -1297,6 +1313,13 @@ func _ready() -> void:
 	# submitnav smoke's "one step to SEND" legs fail by
 	# name. Set here, before any room exists.
 	RoomView.debug_submitnav_nc = OS.get_environment("PVLDS_SUBMITNAV_NC")
+	# FIX164's negative-control seams (PVLDS_SETUPNAV_NC=
+	# oldwalk / PVLDS_DETAILNAV_NC=oldwalk): restore the
+	# projection walk on the SETUP panel / the detail view -
+	# the graph edges never engage - so the panelnav /
+	# detailnav smokes' geography legs fail by name.
+	RoomView.debug_setupnav_nc = OS.get_environment("PVLDS_SETUPNAV_NC")
+	RoomView.debug_detailnav_nc = OS.get_environment("PVLDS_DETAILNAV_NC")
 	# SUBMITPANEL's negative-control seam (PVLDS_
 	# SUBMITPANEL_NC=nofetch): the post-submit read-back
 	# never arms - the panel keeps the submit's own success
@@ -1428,7 +1451,7 @@ func _ready() -> void:
 		_seeded_dummy = true
 		_seed_dummy_config()
 		configured = true
-	elif (_smoke_launch_game != "" or _smoke_lockout or _smoke_dpadexit or _smoke_nav or _smoke_input or _smoke_letters or _smoke_bootfocus or _smoke_cardback or _smoke_motion or _smoke_swingprobe or _smoke_landing or _smoke_facecache or _smoke_compose or _smoke_shaderface or _smoke_smoothroll or _smoke_identity or _smoke_jumpbench or _smoke_snappybench or _shot_pop_prefix != "" or _shot_strip_prefix != "" or _shot_mimic_prefix != "" or _smoke_setup_panel or _smoke_scanwall or _shot_setup_panel_path != "" or _shot_panelfit_path != "" or _smoke_tournament or _smoke_roomsubmit or _smoke_submitnav or _smoke_return or _smoke_focusfix or _smoke_backstep or _smoke_pinemhi1 or _smoke_loading or _smoke_scoremark or _smoke_pinemhi2 or _smoke_starfield) and not configured:
+	elif (_smoke_launch_game != "" or _smoke_lockout or _smoke_dpadexit or _smoke_nav or _smoke_input or _smoke_letters or _smoke_bootfocus or _smoke_cardback or _smoke_motion or _smoke_swingprobe or _smoke_landing or _smoke_facecache or _smoke_compose or _smoke_shaderface or _smoke_smoothroll or _smoke_panelnav or _smoke_detailnav or _smoke_identity or _smoke_jumpbench or _smoke_snappybench or _shot_pop_prefix != "" or _shot_strip_prefix != "" or _shot_mimic_prefix != "" or _smoke_setup_panel or _smoke_scanwall or _shot_setup_panel_path != "" or _shot_panelfit_path != "" or _smoke_tournament or _smoke_roomsubmit or _smoke_submitnav or _smoke_return or _smoke_focusfix or _smoke_backstep or _smoke_pinemhi1 or _smoke_loading or _smoke_scoremark or _smoke_pinemhi2 or _smoke_starfield) and not configured:
 		# The smoke hook prefers a real installed config (its whole
 		# point is integrating against one); seeding is only the
 		# fallback. Seeding over a real config also breaks in exports,
@@ -1798,6 +1821,10 @@ func _process(_delta: float) -> void:
 		_drive_shaderface_smoke()
 	if _smoke_smoothroll:
 		_drive_smoothroll_smoke()
+	if _smoke_panelnav:
+		_drive_panelnav_smoke()
+	if _smoke_detailnav:
+		_drive_detailnav_smoke()
 	if _smoke_identity:
 		_drive_identity_smoke()
 	if _smoke_phantom:
@@ -17414,6 +17441,542 @@ func _sr_begin_drive(seat_col: int, dir: int, hold_msec: int) -> void:
 	_sr_settle_frames = 0
 	_sr_start_col = seat_col
 	_sr_deadline_msec = Time.get_ticks_msec() + 180000
+
+
+## --pvlds-smoke-panelnav (FIX164 §3): the SETUP panel's
+## pad-navigation legs. See the _smoke_panelnav var for the
+## leg list. Every step is a real stick feed: an
+## InputEventJoypadMotion through the Input singleton, read
+## by the room's own poll, so the legs judge the production
+## input path end to end (hysteresis, cooldown, _move_focus).
+func _drive_panelnav_smoke() -> void:
+	match _pn_phase:
+		0:
+			if _room != null and _room.visible and _room.wall_ready:
+				Input.warp_mouse(Vector2(512.0, 764.0))
+				_room._handle_rail("filter:all")
+				_pn_wait = 0
+				_pn_phase = 1
+			else:
+				_pn_wait += 1
+				if _pn_wait > 3600:
+					_pn_fail("panelnav: the room never came up")
+					_pn_finish()
+		1:
+			if _pn_done:
+				_pn_finish()
+				return
+			_pn_wait += 1
+			if _pn_wait > 21600:
+				_pn_fail("panelnav: the legs never finished")
+				_pn_finish()
+			elif not _pn_started and _room != null and _room.wall_ready and _pn_wait >= 4:
+				_pn_started = true
+				_pn_legs_async()
+
+
+func _pn_expect(cond: bool, label: String) -> void:
+	if cond:
+		print("  ok - panelnav smoke: ", label)
+	else:
+		_pn_fail(label)
+
+
+func _pn_fail(label: String) -> void:
+	_pn_failures += 1
+	printerr("  FAIL - panelnav smoke: ", label)
+
+
+func _pn_finish() -> void:
+	if _pn_failures == 0:
+		print("PVLDS PANELNAV SMOKE: PASS")
+		get_tree().quit(0)
+	else:
+		printerr("PVLDS PANELNAV SMOKE: FAIL (%d)" % _pn_failures)
+		get_tree().quit(1)
+
+
+## Short names for the panel's stops (the legs read in the
+## panel's own geography).
+func _pn_name(q: ClickableQuad) -> String:
+	if q == null or _room == null:
+		return "<null>"
+	if q == _room.setup_panel_scan_quad():
+		return "SCAN"
+	if q == _room.setup_panel_download_quad():
+		return "DOWNLOAD"
+	if q == _room.setup_panel_wovp_paste_quad():
+		return "PASTE"
+	if q == _room.setup_panel_wovp_test_quad():
+		return "TEST"
+	if q == _room.setup_panel_stars_quad():
+		return "STARS"
+	if q == _room.setup_panel_motion_quad():
+		return "MOTION"
+	if q == _room.setup_panel_ipdb_quad():
+		return "IPDB"
+	if q == _room.setup_panel_back_quad():
+		return "BACK"
+	if q == _room.setup_panel_watcher_quad():
+		return "WATCHER"
+	if q == _room.setup_panel_arrows_quad():
+		return "ARROWS"
+	if q == _room.setup_panel_vrsticks_quad():
+		return "VRSTICKS"
+	return q.action_id
+
+
+## One raw axis feed through the Input singleton (no wait -
+## the step helper owns the pacing).
+func _pn_feed(axis: JoyAxis, value: float) -> void:
+	var ev: InputEventJoypadMotion = InputEventJoypadMotion.new()
+	ev.device = 0
+	ev.axis = axis
+	ev.axis_value = value
+	Input.parse_input_event(ev)
+
+
+## One stick step against the standing focus, judged: the
+## axis is centred first (the hysteresis latch clears), fed,
+## and released the frame the landing is seen - a tap, never
+## a hold, so no hold-repeat or roll arm can add a second
+## step. Asserts the landing and that focus stayed inside
+## the panel's stops. Returns the landed quad.
+func _pn_step(axis: JoyAxis, value: float, expect: ClickableQuad, label: String) -> ClickableQuad:
+	_pn_feed(JOY_AXIS_LEFT_X, 0.0)
+	_pn_feed(JOY_AXIS_LEFT_Y, 0.0)
+	await _input_wait_frames(6)
+	var before: ClickableQuad = _room.focused_quad()
+	_pn_feed(axis, value)
+	var landed: ClickableQuad = before
+	var stay: bool = expect == before
+	var window: int = 150 if stay else 300
+	for i: int in range(window):
+		await get_tree().process_frame
+		if _room.focused_quad() != before:
+			landed = _room.focused_quad()
+			break
+	_pn_feed(axis, 0.0)
+	await _input_wait_frames(30)
+	landed = _room.focused_quad()
+	_pn_expect(landed == expect,
+		"%s: %s -> %s (expected %s)" % [label, _pn_name(before), _pn_name(landed), _pn_name(expect)])
+	_pn_expect(landed != null and _room._focusables.has(landed),
+		"%s: focus stays inside the panel's stops" % label)
+	return landed
+
+
+func _pn_seat(q: ClickableQuad) -> void:
+	_room._set_focused(q)
+	await _input_wait_frames(4)
+
+
+func _pn_legs_async() -> void:
+	# Open the panel (the input smoke's shape: the rail's
+	# desk stop routes to the flat desk with the XR flag
+	# off; show_setup_panel raises the in-room surface the
+	# legs then walk with real input).
+	_room.show_setup_panel()
+	await _input_wait_frames(15)
+	if not _room.is_setup_panel_up():
+		_pn_fail("panelnav: the SETUP panel never stood")
+		_pn_done = true
+		return
+	var scan: ClickableQuad = _room.setup_panel_scan_quad()
+	var dl: ClickableQuad = _room.setup_panel_download_quad()
+	var paste: ClickableQuad = _room.setup_panel_wovp_paste_quad()
+	var testq: ClickableQuad = _room.setup_panel_wovp_test_quad()
+	var stars: ClickableQuad = _room.setup_panel_stars_quad()
+	var motion: ClickableQuad = _room.setup_panel_motion_quad()
+	var ipdb: ClickableQuad = _room.setup_panel_ipdb_quad()
+	var back: ClickableQuad = _room.setup_panel_back_quad()
+	var watcher: ClickableQuad = _room.setup_panel_watcher_quad()
+	var arrows: ClickableQuad = _room.setup_panel_arrows_quad()
+	var vrsticks: ClickableQuad = _room.setup_panel_vrsticks_quad()
+	_pn_expect(_room.focused_quad() == scan,
+		"panelnav entry: focus starts on SCAN (the panel's entry seat)")
+	# The pair crossings (the field report's core): seat
+	# each partner, flick across, expect the other.
+	var pairs: Array = [[scan, dl, "row 1"], [paste, testq, "row 2"], [stars, motion, "row 3"], [ipdb, back, "row 4"]]
+	for pr: Array in pairs:
+		await _pn_seat(pr[0])
+		await _pn_step(JOY_AXIS_LEFT_X, 1.0, pr[1], "panelnav crossing %s RIGHT" % str(pr[2]))
+		await _pn_seat(pr[1])
+		await _pn_step(JOY_AXIS_LEFT_X, -1.0, pr[0], "panelnav crossing %s LEFT" % str(pr[2]))
+	# The columns: same side, row to row; the bottom pair
+	# row lands on the full-width ladder from either side.
+	await _pn_seat(scan)
+	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, paste, "panelnav left column DOWN 1")
+	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, stars, "panelnav left column DOWN 2")
+	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, ipdb, "panelnav left column DOWN 3")
+	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, watcher, "panelnav left column DOWN to WATCHER")
+	await _pn_seat(dl)
+	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, testq, "panelnav right column DOWN 1")
+	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, motion, "panelnav right column DOWN 2")
+	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, back, "panelnav right column DOWN 3")
+	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, watcher, "panelnav right column DOWN to WATCHER")
+	# The ladder: down to the bottom, no wrap; sideways on
+	# a full-width row stays.
+	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, arrows, "panelnav ladder DOWN to ARROWS")
+	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, vrsticks, "panelnav ladder DOWN to VRSTICKS")
+	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, vrsticks, "panelnav ladder DOWN at the bottom stays")
+	await _pn_step(JOY_AXIS_LEFT_X, 1.0, vrsticks, "panelnav full-width RIGHT stays")
+	await _pn_step(JOY_AXIS_LEFT_X, -1.0, vrsticks, "panelnav full-width LEFT stays")
+	# The up law: the ladder climbs back to the pair row on
+	# the side the player descended from (the right column
+	# was the last pair side stood on above).
+	await _pn_step(JOY_AXIS_LEFT_Y, -1.0, arrows, "panelnav ladder UP to ARROWS")
+	await _pn_step(JOY_AXIS_LEFT_Y, -1.0, watcher, "panelnav ladder UP to WATCHER")
+	await _pn_step(JOY_AXIS_LEFT_Y, -1.0, back, "panelnav UP from WATCHER returns to the descended side (BACK)")
+	await _pn_seat(ipdb)
+	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, watcher, "panelnav descend from IPDB")
+	await _pn_step(JOY_AXIS_LEFT_Y, -1.0, ipdb, "panelnav UP from WATCHER returns to the descended side (IPDB)")
+	# The columns climb: same side, row to row; the top
+	# row stays under UP.
+	await _pn_seat(back)
+	await _pn_step(JOY_AXIS_LEFT_Y, -1.0, motion, "panelnav right column UP 1")
+	await _pn_step(JOY_AXIS_LEFT_Y, -1.0, testq, "panelnav right column UP 2")
+	await _pn_step(JOY_AXIS_LEFT_Y, -1.0, dl, "panelnav right column UP 3")
+	await _pn_step(JOY_AXIS_LEFT_Y, -1.0, dl, "panelnav top row UP stays")
+	# The tour: from the entry focus, no seating - every
+	# one of the 11 stops visited on directional steps
+	# alone, BACK four steps from the door.
+	await _pn_seat(scan)
+	var visited: Array = [scan]
+	var tour: Array = [
+		[JOY_AXIS_LEFT_X, 1.0, dl, "tour R to DOWNLOAD"],
+		[JOY_AXIS_LEFT_Y, 1.0, testq, "tour D to TEST"],
+		[JOY_AXIS_LEFT_Y, 1.0, motion, "tour D to MOTION"],
+		[JOY_AXIS_LEFT_Y, 1.0, back, "tour D to BACK"],
+		[JOY_AXIS_LEFT_Y, 1.0, watcher, "tour D to WATCHER"],
+		[JOY_AXIS_LEFT_Y, 1.0, arrows, "tour D to ARROWS"],
+		[JOY_AXIS_LEFT_Y, 1.0, vrsticks, "tour D to VRSTICKS"],
+		[JOY_AXIS_LEFT_Y, -1.0, arrows, "tour U to ARROWS"],
+		[JOY_AXIS_LEFT_Y, -1.0, watcher, "tour U to WATCHER"],
+		[JOY_AXIS_LEFT_Y, -1.0, back, "tour U to BACK (descended side)"],
+		[JOY_AXIS_LEFT_X, -1.0, ipdb, "tour L to IPDB"],
+		[JOY_AXIS_LEFT_Y, -1.0, stars, "tour U to STARS"],
+		[JOY_AXIS_LEFT_Y, -1.0, paste, "tour U to PASTE"],
+		[JOY_AXIS_LEFT_Y, -1.0, scan, "tour U to SCAN"],
+	]
+	for t: Array in tour:
+		var landed2: ClickableQuad = await _pn_step(t[0], t[1], t[2], "panelnav %s" % str(t[3]))
+		if not visited.has(landed2):
+			visited.append(landed2)
+	_pn_expect(visited.size() == 11,
+		"panelnav tour: all 11 stops visited from the entry focus (visited %d)" % visited.size())
+	_pn_done = true
+
+
+## --pvlds-smoke-detailnav (FIX164, widened): the detail
+## view's pad-navigation legs. See the _smoke_detailnav var
+## for the leg list. Every step is a real stick feed through
+## the Input singleton, read by the room's own poll - the
+## production input path end to end, exactly as the
+## panelnav smoke drives the SETUP panel. The view is
+## opened through the room's own door (_open_detail, the
+## pointer click's target); navigation is what's on trial.
+func _drive_detailnav_smoke() -> void:
+	match _dn_phase:
+		0:
+			if _room != null and _room.visible and _room.wall_ready:
+				Input.warp_mouse(Vector2(512.0, 764.0))
+				_room._handle_rail("filter:all")
+				_dn_wait = 0
+				_dn_phase = 1
+			else:
+				_dn_wait += 1
+				if _dn_wait > 3600:
+					_dn_fail("detailnav: the room never came up")
+					_dn_finish()
+		1:
+			if _dn_done:
+				_dn_finish()
+				return
+			_dn_wait += 1
+			if _dn_wait > 21600:
+				_dn_fail("detailnav: the legs never finished")
+				_dn_finish()
+			elif not _dn_started and _room != null and _room.wall_ready and _dn_wait >= 4:
+				_dn_started = true
+				_dn_legs_async()
+
+
+func _dn_expect(cond: bool, label: String) -> void:
+	if cond:
+		print("  ok - detailnav smoke: ", label)
+	else:
+		_dn_fail(label)
+
+
+func _dn_fail(label: String) -> void:
+	_dn_failures += 1
+	printerr("  FAIL - detailnav smoke: ", label)
+
+
+func _dn_finish() -> void:
+	if _dn_failures == 0:
+		print("PVLDS DETAILNAV SMOKE: PASS")
+		get_tree().quit(0)
+	else:
+		printerr("PVLDS DETAILNAV SMOKE: FAIL (%d)" % _dn_failures)
+		get_tree().quit(1)
+
+
+## Short names for the detail stops (the legs read in the
+## view's own geography).
+func _dn_name(q: ClickableQuad) -> String:
+	if q == null:
+		return "<null>"
+	match q.action_id:
+		"detail_art":
+			return "ART"
+		"detail_info":
+			return "INFO"
+		"detail_fav":
+			return "FAV"
+		"detail_play":
+			return "PLAY"
+		"detail_back":
+			return "BACK"
+		"detail_once":
+			return "ONCE"
+		"detail_mkdef":
+			return "MKDEF"
+		"detail_row":
+			return "ROW(%s)" % q.payload.get_file().get_basename()
+	return q.action_id
+
+
+func _dn_feed(axis: JoyAxis, value: float) -> void:
+	var ev: InputEventJoypadMotion = InputEventJoypadMotion.new()
+	ev.device = 0
+	ev.axis = axis
+	ev.axis_value = value
+	Input.parse_input_event(ev)
+
+
+## One stick step against the standing focus, judged - the
+## panelnav tap discipline: axes centred first, the feed
+## released the frame the landing is seen, so no
+## hold-repeat can add a second step. Asserts the landing
+## and that focus stayed inside the detail stops.
+func _dn_step(axis: JoyAxis, value: float, expect: ClickableQuad, label: String) -> ClickableQuad:
+	_dn_feed(JOY_AXIS_LEFT_X, 0.0)
+	_dn_feed(JOY_AXIS_LEFT_Y, 0.0)
+	await _input_wait_frames(6)
+	var before: ClickableQuad = _room.focused_quad()
+	# The standing focus may name a quad a detail rebuild
+	# has already freed (the re-seat leg): never read it.
+	var before_name: String = _dn_name(before) if before != null and is_instance_valid(before) else "<stale>"
+	_dn_feed(axis, value)
+	var landed: ClickableQuad = before
+	var stay: bool = expect == before
+	var window: int = 150 if stay else 300
+	for i: int in range(window):
+		await get_tree().process_frame
+		if _room.focused_quad() != before:
+			landed = _room.focused_quad()
+			break
+	_dn_feed(axis, 0.0)
+	await _input_wait_frames(30)
+	landed = _room.focused_quad()
+	_dn_expect(landed == expect,
+		"%s: %s -> %s (expected %s)" % [label, before_name, _dn_name(landed), _dn_name(expect)])
+	_dn_expect(landed != null and _room._detail.get_clickables().has(landed),
+		"%s: focus stays inside the detail stops" % label)
+	return landed
+
+
+## The standing detail stops by role, read fresh from the
+## view (a selection rebuilds every quad, so no reference
+## may be carried across an activation).
+func _dn_stop(action: String, payload: String = "") -> ClickableQuad:
+	for q: ClickableQuad in _room._detail.get_clickables():
+		if q.action_id == action and (payload == "" or q.payload == payload):
+			return q
+	return null
+
+
+func _dn_rows() -> Array:
+	var out: Array = []
+	for q: ClickableQuad in _room._detail.get_clickables():
+		if q.action_id == "detail_row":
+			out.append(q)
+	return out
+
+
+func _dn_legs_async() -> void:
+	# Pick the tour games from the standing wall: a
+	# one-build game for the canonical path, and the
+	# smallest multi-build game for the descent + actions
+	# legs (the ladder's cleanest statement - the law is
+	# the same at every count; the fixture decides what
+	# exists, and the legs say so when it holds none).
+	var one: GameEntry = null
+	var multi: GameEntry = null
+	for g: GameEntry in _room._visible_games:
+		if g.builds.size() == 1 and one == null:
+			one = g
+		if g.builds.size() >= 2 and (multi == null or g.builds.size() < multi.builds.size()):
+			multi = g
+	if one == null:
+		one = _room._visible_games[0]
+	# --- The canonical path (the step-0 conviction's own
+	# journey, now by geography): art -> row -> play ->
+	# back -> fav, each a single directional step, with
+	# the two sideways stays the projection walk could not
+	# make (it left the fav band for the rows and the
+	# row's band for the left column).
+	_room._open_detail(one)
+	await _input_wait_frames(10)
+	_dn_expect(_room._mode == "detail" and _room._detail.is_open(),
+		"detailnav: the detail view stands")
+	_dn_expect(_room.focused_quad() == null,
+		"detailnav: focus stands null on open (the view's designed contract)")
+	var art: ClickableQuad = _dn_stop("detail_art")
+	var fav: ClickableQuad = _dn_stop("detail_fav")
+	var back: ClickableQuad = _dn_stop("detail_back")
+	var play: ClickableQuad = _dn_stop("detail_play")
+	var rows1: Array = _dn_rows()
+	_dn_expect(rows1.size() == mini(one.builds.size(), DetailView.MAX_ROWS),
+		"detailnav: the one-build game shows its row (%d standing)" % rows1.size())
+	var row0: ClickableQuad = rows1[0] if not rows1.is_empty() else null
+	await _dn_step(JOY_AXIS_LEFT_X, 1.0, art,
+		"detailnav seat: the first step seats the art (the standing law)")
+	await _dn_step(JOY_AXIS_LEFT_X, 1.0, row0,
+		"detailnav path: ART -RIGHT-> ROW")
+	await _dn_step(JOY_AXIS_LEFT_X, -1.0, row0,
+		"detailnav geography: ROW -LEFT-> stays (its visual row holds no second stop)")
+	await _dn_step(JOY_AXIS_LEFT_Y, 1.0, play,
+		"detailnav path: ROW -DOWN-> PLAY")
+	await _dn_step(JOY_AXIS_LEFT_X, -1.0, back,
+		"detailnav path: PLAY -LEFT-> BACK")
+	await _dn_step(JOY_AXIS_LEFT_Y, -1.0, fav,
+		"detailnav path: BACK -UP-> FAV")
+	await _dn_step(JOY_AXIS_LEFT_X, 1.0, fav,
+		"detailnav geography: FAV -RIGHT-> stays (its visual row holds no second stop)")
+	await _dn_step(JOY_AXIS_LEFT_Y, 1.0, back,
+		"detailnav geography: FAV -DOWN-> BACK")
+	await _dn_step(JOY_AXIS_LEFT_X, 1.0, play,
+		"detailnav geography: BACK -RIGHT-> PLAY")
+	await _dn_step(JOY_AXIS_LEFT_Y, -1.0, row0,
+		"detailnav geography: PLAY -UP-> ROW")
+	_room._on_detail_closed()
+	await _input_wait_frames(6)
+	# --- The multi-build legs: the row ladder walked in
+	# order both ways, then the selection that makes the
+	# play-once / make-default stops appear, and their
+	# geography. The ladder's shape by row count (the
+	# layout's own numbers): PLAY climbs to the nearest
+	# row above it - the last row for n <= 5; for n == 6
+	# the sixth row stands ON PLAY's seat (centre 0.005
+	# below PLAY's), so PLAY climbs to row 5 and the
+	# sixth row is reached by PLAY -DOWN- instead. The
+	# actions' band is theirs alone for n <= 4; from
+	# n == 5 the fifth row's centre rides it, and the
+	# action legs reduce to the landings that stay
+	# unambiguous (stated in the round's STATUS).
+	if multi == null:
+		print("detailnav note: the fixture holds no multi-build game - descent and action legs not run")
+		_dn_done = true
+		return
+	_room._open_detail(multi)
+	await _input_wait_frames(10)
+	var rows: Array = _dn_rows()
+	var n: int = rows.size()
+	_dn_expect(n == mini(multi.builds.size(), DetailView.MAX_ROWS) and n >= 2,
+		"detailnav: the multi-build game shows its rows (%d standing)" % n)
+	var art2: ClickableQuad = _dn_stop("detail_art")
+	var back2: ClickableQuad = _dn_stop("detail_back")
+	var play2: ClickableQuad = _dn_stop("detail_play")
+	await _dn_step(JOY_AXIS_LEFT_X, 1.0, art2,
+		"detailnav seat (multi): the first step seats the art")
+	await _dn_step(JOY_AXIS_LEFT_Y, 1.0, back2,
+		"detailnav ladder: ART -DOWN-> BACK (the left column)")
+	await _dn_step(JOY_AXIS_LEFT_X, 1.0, play2,
+		"detailnav ladder: BACK -RIGHT-> PLAY")
+	var top_from_play: int = n - 1 if n <= 5 else 4
+	for i: int in range(top_from_play, -1, -1):
+		await _dn_step(JOY_AXIS_LEFT_Y, -1.0, rows[i],
+			"detailnav ladder: UP to row %d" % (i + 1))
+	await _dn_step(JOY_AXIS_LEFT_Y, -1.0, rows[0],
+		"detailnav ladder: UP at the first row stays")
+	var down_last: int = n - 1 if n <= 5 else 4
+	for i: int in range(1, down_last + 1):
+		await _dn_step(JOY_AXIS_LEFT_Y, 1.0, rows[i],
+			"detailnav ladder: DOWN to row %d" % (i + 1))
+	await _dn_step(JOY_AXIS_LEFT_Y, 1.0, play2,
+		"detailnav ladder: DOWN from the last walked row -> PLAY")
+	if n == 6:
+		await _dn_step(JOY_AXIS_LEFT_Y, 1.0, rows[5],
+			"detailnav ladder: PLAY -DOWN-> row 6 (it stands on PLAY's seat)")
+		await _dn_step(JOY_AXIS_LEFT_Y, -1.0, play2,
+			"detailnav ladder: row 6 -UP-> PLAY")
+	# Select a non-default row with a real A press (the
+	# poll's activation, the production path): the view
+	# rebuilds, the action stops appear, and focus - left
+	# naming a freed quad - must re-seat on the next step
+	# before the actions can be walked to. (n == 6 skips
+	# the selection: its row ladder's foot is the overlap
+	# corner above, and the actions' geography there is
+	# the n >= 5 reduced set's neighbour, not asserted.)
+	var def: TableBuild = multi.resolve_default_build(_room._store)
+	var def_path: String = def.file_path if def != null else ""
+	var target_row: ClickableQuad = null
+	for q: ClickableQuad in rows:
+		if q.payload != def_path:
+			target_row = q
+			break
+	_dn_expect(target_row != null,
+		"detailnav actions: a non-default row exists to select")
+	if target_row != null and n <= 5:
+		# Walk focus onto the target row from PLAY (the
+		# ladder climb), then press A where it stands.
+		var t_idx: int = rows.find(target_row)
+		for i: int in range(n - 1, t_idx - 1, -1):
+			await _dn_step(JOY_AXIS_LEFT_Y, -1.0, rows[i],
+				"detailnav actions: climb to the row to select (%d)" % (i + 1))
+		await _nav_feed_button(JOY_BUTTON_A)
+		await _input_wait_frames(10)
+		var once: ClickableQuad = _dn_stop("detail_once")
+		var mkdef: ClickableQuad = _dn_stop("detail_mkdef")
+		_dn_expect(once != null and once.pick_enabled and mkdef != null and mkdef.pick_enabled,
+			"detailnav actions: the selection makes ONCE and MKDEF stand")
+		var art3: ClickableQuad = _dn_stop("detail_art")
+		await _dn_step(JOY_AXIS_LEFT_X, 1.0, art3,
+			"detailnav actions: the step after a rebuild re-seats the art")
+		# The rebuild freed every quad the legs above
+		# hold: re-read the rows before expecting landings
+		# on them.
+		var rows_now: Array = _dn_rows()
+		if n <= 4:
+			await _dn_step(JOY_AXIS_LEFT_X, 1.0, once,
+				"detailnav actions: ART -RIGHT-> ONCE (nearest in the band)")
+			await _dn_step(JOY_AXIS_LEFT_X, 1.0, mkdef,
+				"detailnav actions: ONCE -RIGHT-> MKDEF (the pair crosses)")
+			await _dn_step(JOY_AXIS_LEFT_X, -1.0, once,
+				"detailnav actions: MKDEF -LEFT-> ONCE (the pair crosses back)")
+			await _dn_step(JOY_AXIS_LEFT_Y, -1.0, rows_now[n - 1],
+				"detailnav actions: ONCE -UP-> the last row (nearest above its column)")
+			await _dn_step(JOY_AXIS_LEFT_Y, 1.0, once,
+				"detailnav actions: the last row -DOWN-> ONCE")
+			await _dn_step(JOY_AXIS_LEFT_Y, 1.0, _dn_stop("detail_play"),
+				"detailnav actions: ONCE -DOWN-> PLAY")
+		else:
+			# n == 5: the fifth row's centre rides the
+			# actions' band, so the pair crossings have a
+			# nearer neighbour (row 5) and are not
+			# asserted; the unambiguous landings are.
+			await _dn_step(JOY_AXIS_LEFT_X, 1.0, once,
+				"detailnav actions (n=5): ART -RIGHT-> ONCE (nearest in the band)")
+			await _dn_step(JOY_AXIS_LEFT_Y, -1.0, rows_now[3],
+				"detailnav actions (n=5): ONCE -UP-> row 4 (nearest above its column)")
+			await _dn_step(JOY_AXIS_LEFT_Y, 1.0, rows_now[4],
+				"detailnav actions (n=5): row 4 -DOWN-> row 5")
+	_room._on_detail_closed()
+	await _input_wait_frames(6)
+	_dn_done = true
 
 
 ## --pvlds-smoke-smoothroll (FIX163 §4): the production
