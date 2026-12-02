@@ -191,6 +191,7 @@ var _hold_poll_msec: int = 0 ## FIX166: the hold poll's throttle stamp (the watc
 var _return_origin_deferred: bool = false ## FIX166: a resume landed while the detail view stood open: the return origin's consumption waits for the detail to close (the origin seats wall focus; the detail owns the room while it stands). Cleared by the next launch, which writes its own origin.
 var _xr_witness_last_state: int = -999 ## FIX165: the XR session state the witness last logged (-999 = nothing logged yet)
 var _xr_witness_ending_seen: bool = false ## FIX165: the session_ending signal has been entered in the witness log
+var _xr_witness_last_poll_msec: int = 0 ## FIX166: the witness state's read cadence (~100 ms - the transitions it exists for are coarser, and the read is not free on every bench)
 # WoVP read side (the Tournament Room round): Main owns the
 # client, the identity the key resolves to, and the standing
 # boards the room renders. The key itself lives only in the
@@ -1735,17 +1736,30 @@ func _xr_witness_log(line: String) -> void:
 	f.close()
 
 
-## FIX165: poll the XR session state every frame and enter
-## every CHANGE in the witness log - did the runtime move
-## THIS session out of FOCUSED when the table's own session
-## started, and when? Cheap by construction: one int
-## compare per frame, one file append per change. FIX166:
-## the poll is permanent (it was gated on the test switch);
-## the witness is the hold's standing evidence.
+## FIX165: poll the XR session state and enter every
+## CHANGE in the witness log - did the runtime move THIS
+## session out of FOCUSED when the table's own session
+## started, and when? FIX166: the poll is permanent (it
+## was gated on the test switch); the witness is the
+## hold's standing evidence. Two cost guards, both
+## bench-convicted in this round: the state read runs at
+## a ~100 ms cadence (the transitions it exists for are
+## coarser than that in every field story so far), and it
+## does not run at all without a live XR session - on a
+## flat bench the uninitialized loader's state call is
+## real per-frame cost, and the compose floor's arrival
+## legs paid for it (100% on the FIX165 binary, 72% with
+## the unguarded poll, same bench, same hour).
 func _poll_xr_witness() -> void:
 	if _xr_session_ending and not _xr_witness_ending_seen:
 		_xr_witness_ending_seen = true
 		_xr_witness_log("signal: session_ending received")
+	if not _xr_enabled:
+		return ## no live XR session: nothing to witness
+	var now_msec: int = Time.get_ticks_msec()
+	if now_msec - _xr_witness_last_poll_msec < 100:
+		return
+	_xr_witness_last_poll_msec = now_msec
 	var state: int = -1
 	if _xr_interface != null and _xr_interface.has_method("get_session_state"):
 		state = int(_xr_interface.call("get_session_state"))
@@ -18033,7 +18047,12 @@ func _hold_legs_async() -> void:
 	# and the watchdog's duties aim at the contract's.
 	var live: WatchdogContract = WatchdogContract.load_from_disk()
 	_hold_stub_pid = live.game_pid
-	_hold_expect(_hold_stub_pid > 0 and OS.is_process_running(_hold_stub_pid),
+	# Liveness is judged by /proc, not OS.is_process_running:
+	# the game is the helper's child, not the launcher's,
+	# and Godot's read of a foreign pid is unreliable
+	# (the FIX143 bench conviction). This smoke only ever
+	# runs on the Linux bench.
+	_hold_expect(_hold_stub_pid > 0 and DirAccess.dir_exists_absolute("/proc/%d" % _hold_stub_pid),
 		"hold: the table (stub) is still running - the session is live, not settled-and-gone")
 	# -- The return: kill the table; the REAL watchdog
 	# signals through the contract; the room resumes. --
