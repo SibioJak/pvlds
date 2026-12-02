@@ -265,6 +265,12 @@ func checkin(config: PvldsConfig) -> WatchdogContract:
 	# the last session's fired stamp - a fresh arm starts clean.
 	c.hold_exit_enabled = config.hold_exit_enabled if config != null else true
 	c.hold_exit_fired_unix = 0
+	# FIX166: mirror the stay-in-VR toggle the same way, and
+	# bury the last session's return stamp - a fresh arm
+	# starts clean (the return_signalled_unix exception: the
+	# watchdog owns the stamp; an arm clears it).
+	c.hold_resident = config.hold_resident if config != null else false
+	c.return_signalled_unix = 0
 	c.launcher_path = LaunchService.launcher_path()
 	c.launcher_args = LaunchService.launcher_args()
 	c.launcher_pid = OS.get_process_id()
@@ -318,6 +324,10 @@ func perform_launch(config: PvldsConfig, state: StateStore, game: GameEntry, bui
 	# new session (checkin above does the same at boot).
 	c.hold_exit_enabled = config.hold_exit_enabled
 	c.hold_exit_fired_unix = 0
+	# FIX166: the same mirror + a clean return stamp for the
+	# new session (checkin above does the same at boot).
+	c.hold_resident = config.hold_resident
+	c.return_signalled_unix = 0
 	c.session_id += 1
 	c.session_state = "loading"
 	c.game_exe_path = plan.exe_path

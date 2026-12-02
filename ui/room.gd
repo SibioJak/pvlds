@@ -31,6 +31,7 @@ signal display_settings_changed ## a SETUP display dial turned (the starfield): 
 signal pinemhi_watcher_toggled(on: bool) ## PINEMHI2 (Part B): the SETUP panel's PINEMHI WATCHER dial flipped: Main flips + saves the config's watcher-management toggle (the room never holds config)
 signal edge_arrows_toggled(on: bool) ## FIX122: the SETUP panel's EDGE ARROWS dial flipped: Main flips + saves the config's edge-arrows toggle (the room never holds config)
 signal vr_stick_scroll_toggled(on: bool) ## FIX160: the SETUP panel's VR STICKS SCROLL WALL dial flipped: Main flips + saves the config's vr_stick_scroll toggle (the room never holds config)
+signal hold_resident_toggled(on: bool) ## FIX166: the SETUP panel's STAY IN VR dial flipped: Main flips + saves the config's hold_resident toggle (the room never holds config)
 signal wall_motion_toggled(mode: String) ## FIX163: the SETUP panel's WALL MOTION dial flipped: Main flips + saves the config's wall_motion_mode (the room never holds config)
 
 const PAGE_COLS: int = 4
@@ -879,6 +880,18 @@ static var debug_strip_nc: String = ""
 ## and its factory render + cache-hit counts as BENCH lines -
 ## the pick-latency evidence. Silent in every real run.
 static var debug_bench: bool = false
+## FIX166 BULGE seam (the harness env PVLDS_BULGE_DUMP, set
+## by Main before any room exists): while true, every wall
+## rebuild opens a ~2 s transform dump to
+## user://bulge_dump.jsonl - per frame, every panel's and
+## every descendant mesh's world height and span (the
+## evidence the bulge hunt reads; see _bulge_dump_tick).
+## Inert in every real run.
+static var debug_bulge_dump: bool = false
+static var _bulge_dump_booted: bool = false ## FIX166 BULGE: the file is truncated once per process (the first window's open) - the entry sequence rebuilds several times and every window's story must survive (the streaming window is never the last one)
+var _bulge_dump_until_msec: int = 0 ## FIX166 BULGE: the standing dump window's end (0 = no window open)
+var _bulge_dump_frames: int = 0 ## FIX166 BULGE: frames written in the standing window
+var _bulge_dump_serial: int = 0 ## FIX166 BULGE: the rebuild serial - every record carries it, so one boot's windows read apart
 ## Negative-control seam for the background stack (the
 ## harness env PVLDS_BG_NC, set by Main before any room
 ## exists): "drum" parents the stack to the drum, breaking
@@ -1302,9 +1315,11 @@ var _setup_panel_ipdb_btn: ClickableQuad = null ## CARDBACK/IPDBFIX: RE-APPLY IP
 var _setup_panel_watcher_btn: ClickableQuad = null ## PINEMHI2 (Part B): PINEMHI WATCHER: ON/OFF - the watcher-management dial, a full-width row under BACK's row (the panel's PINemHi presence is its face line; the dial stands beside it in the button stack)
 var _setup_panel_arrows_btn: ClickableQuad = null ## FIX122: EDGE ARROWS: ON/OFF - the edge-scroll chevron dial, a full-width row under the watcher row (OFF by default - the player hates the chevrons)
 var _edge_arrows: bool = false ## FIX122: the dial's standing value, pushed by Main from the config (set_edge_arrows); a press flips it here and reports via edge_arrows_toggled - Main owns the save
-var _setup_panel_vrsticks_btn: ClickableQuad = null ## FIX160: VR STICKS SCROLL WALL: ON/OFF - the VR-controller scroll dial, a full-width row under the arrows row (ON by default - Chris's ruling: the guard carries the bump fix, the dial is the player's own off)
+var _setup_panel_vrsticks_btn: ClickableQuad = null ## FIX160: VR STICKS SCROLL WALL: ON/OFF - the VR-controller scroll dial (ON by default - Chris's ruling: the guard carries the bump fix, the dial is the player's own off). FIX166: it stands at the LEFT of the panel's last row, paired with the STAY IN VR dial (the FIX163 seat law - the panel has no eighth row under the PANELFIT clearance law, so a new dial pairs with an existing full-width row)
+var _setup_panel_hold_btn: ClickableQuad = null ## FIX166: STAY IN VR: ON/OFF - the stay-in-VR dial, at the RIGHT of the last row beside VR STICKS (ON by default: at the hand-off the launcher stays resident and the room itself returns when the table exits; OFF is the pre-FIX166 behaviour - the launcher exits and a fresh copy returns)
 var _setup_last_side: int = 0 ## FIX164: the SETUP ladder's remembered side (0 = left, 1 = right): the side of the last pair button focus stood on, kept current in _set_focused (the one door every landing passes through, pointer clicks included) and seeded LEFT at panel open. UP out of the full-width rows returns to the row-4 button on this side - climbing out of the ladder returns you to the column you descended from
 var _vr_stick_scroll: bool = true ## FIX160: the dial's standing value, pushed by Main from the config (set_vr_stick_scroll); a press flips it here and reports via vr_stick_scroll_toggled - Main owns the save. The room also pushes it into the pointer rig, where the gate lives
+var _hold_resident: bool = true ## FIX166: the STAY IN VR dial's standing value, pushed by Main from the config (set_hold_resident); a press flips it here and reports via hold_resident_toggled - Main owns the save and the behaviour (the room only holds the dial's face)
 var _setup_btn_tex: Dictionary = {} ## ENDGAME (Part B): panel button quad -> [rest_tex, lifted_tex] - both dresses rendered at fill time, swapped on focus (the strip's discipline: the material change must never wait on a render)
 var _setup_btn_home: Dictionary = {} ## ENDGAME (Part B): panel button quad -> its built position; the focused button lifts toward the eye off this home
 const SETUP_BTN_LIFT: float = 0.02 ## ENDGAME (Part B): the focused panel button's bevel-lift toward the eye (the strip sections lift 0.032 off a wider bar; a button is a smaller piece of furniture)
@@ -5181,6 +5196,8 @@ func _refresh_pickable() -> bool:
 
 
 func _rebuild_wall() -> void:
+	if debug_bulge_dump:
+		_bulge_dump_open() ## FIX166 BULGE: the dump window opens with the rebuild - the bulge lives in the rebuild's first seconds
 	# The NC costume seam's blank swap belongs to the wall
 	# being torn down too - drop it without restoring (the
 	# rebuild re-dresses every face itself).
@@ -5387,6 +5404,8 @@ func _rebuild_wall() -> void:
 		# and focus stays on the panel button it was on.
 		_inert_room_quads()
 		_set_focused(panel_focus if panel_focus != null else _setup_panel_scan_btn)
+	if debug_bulge_dump and _bulge_dump_until_msec != 0:
+		_bulge_dump_write_frame() ## FIX166 BULGE: the tail milestone - the wall as the rebuild leaves it
 
 
 ## The status line (the wall's banner, re-homed): the library
@@ -9068,6 +9087,8 @@ func _refresh_focusables() -> void:
 			_focusables.append(_setup_panel_arrows_btn)
 		if _setup_panel_vrsticks_btn != null:
 			_focusables.append(_setup_panel_vrsticks_btn)
+		if _setup_panel_hold_btn != null:
+			_focusables.append(_setup_panel_hold_btn)
 		if _setup_panel_back_btn != null:
 			_focusables.append(_setup_panel_back_btn)
 	elif _submit_panel_up:
@@ -9128,10 +9149,12 @@ func _set_focused(q: ClickableQuad) -> void:
 	# player descended from (see _setup_move_focus).
 	if q != null:
 		if q == _setup_panel_scan_btn or q == _setup_panel_wovp_paste_btn \
-				or q == _setup_panel_stars_btn or q == _setup_panel_ipdb_btn:
+				or q == _setup_panel_stars_btn or q == _setup_panel_ipdb_btn \
+				or q == _setup_panel_vrsticks_btn:
 			_setup_last_side = 0
 		elif q == _setup_panel_dl_btn or q == _setup_panel_wovp_test_btn \
-				or q == _setup_panel_motion_btn or q == _setup_panel_back_btn:
+				or q == _setup_panel_motion_btn or q == _setup_panel_back_btn \
+				or q == _setup_panel_hold_btn:
 			_setup_last_side = 1
 	_refresh_quad_states()
 	# ROOMSUBMIT: on the submit panel, focus IS the verify
@@ -9169,7 +9192,7 @@ func _apply_setup_panel_button_dress() -> void:
 			_setup_panel_wovp_paste_btn, _setup_panel_wovp_test_btn,
 			_setup_panel_stars_btn, _setup_panel_motion_btn,
 			_setup_panel_ipdb_btn, _setup_panel_back_btn, _setup_panel_watcher_btn,
-			_setup_panel_arrows_btn, _setup_panel_vrsticks_btn]:
+			_setup_panel_arrows_btn, _setup_panel_vrsticks_btn, _setup_panel_hold_btn]:
 		if bq == null:
 			continue
 		var lifted: bool = bq == _focused
@@ -9241,6 +9264,8 @@ func _refresh_quad_states() -> void:
 		all.append(_setup_panel_arrows_btn)
 	if _setup_panel_vrsticks_btn != null:
 		all.append(_setup_panel_vrsticks_btn)
+	if _setup_panel_hold_btn != null:
+		all.append(_setup_panel_hold_btn)
 	if _setup_panel_back_btn != null:
 		all.append(_setup_panel_back_btn)
 	# ROOMSUBMIT: the submit panel's stops take visual
@@ -10180,6 +10205,12 @@ func _activate(quad: ClickableQuad) -> void:
 					_rig.vr_scroll_enabled = _vr_stick_scroll
 				set_setup_panel_message("VR sticks scroll wall: the VR controllers' sticks will scroll the wall - saving..." if _vr_stick_scroll else "VR sticks scroll wall: the VR controllers' sticks will not scroll the wall - saving...")
 				vr_stick_scroll_toggled.emit(_vr_stick_scroll)
+				_request_setup_panel_render(true)
+			"setup_setting_hold_resident":
+				quad.pulse()
+				_hold_resident = not _hold_resident
+				set_setup_panel_message("Stay in VR between tables: LaunchPin will stay in the room while a table plays, and the room will return when it exits - saving..." if _hold_resident else "Stay in VR between tables: LaunchPin will exit while a table plays, as before - saving...")
+				hold_resident_toggled.emit(_hold_resident)
 				_request_setup_panel_render(true)
 		return
 	if _submit_panel_up:
@@ -11544,6 +11575,7 @@ func clear_setup_panel() -> void:
 		_setup_panel_watcher_btn = null
 		_setup_panel_arrows_btn = null
 		_setup_panel_vrsticks_btn = null
+		_setup_panel_hold_btn = null
 		_setup_panel_back_btn = null
 		_setup_btn_tex.clear()
 		_setup_btn_home.clear()
@@ -11618,6 +11650,10 @@ func setup_panel_vrsticks_quad() -> ClickableQuad:
 	return _setup_panel_vrsticks_btn
 
 
+func setup_panel_hold_quad() -> ClickableQuad:
+	return _setup_panel_hold_btn
+
+
 
 ## PINEMHI2 (Part B): the watcher dial's standing value -
 ## Main pushes the config's toggle in at room entry (the
@@ -11672,6 +11708,25 @@ func set_vr_stick_scroll(on: bool) -> void:
 
 func vr_stick_scroll() -> bool:
 	return _vr_stick_scroll
+
+
+## FIX166: the STAY IN VR dial's standing value - Main
+## pushes the config's toggle in at room entry (the room
+## never holds config), a press on the dial flips the local
+## value and reports it (hold_resident_toggled), and Main
+## calls back here if its save failed, so the dial never
+## shows a state the config does not hold. Unlike the VR
+## sticks dial there is nothing in the room to apply: the
+## behaviour lives in Main's hand-off and the watchdog's
+## return signal, both fed from the config's one key.
+func set_hold_resident(on: bool) -> void:
+	_hold_resident = on
+	if _setup_panel_up:
+		_request_setup_panel_render(true)
+
+
+func hold_resident() -> bool:
+	return _hold_resident
 
 
 ## PASTE KEY: the room's paste field. VR has no keyboard,
@@ -11898,10 +11953,34 @@ func _build_setup_panel() -> void:
 	# default (Chris's ruling): the deliberate-input guard
 	# carries the bump fix for everyone; this dial is the
 	# player's own off for the VR controllers' wall scroll.
+	# FIX166: the row pairs now - STAY IN VR takes its right
+	# half (the FIX163 seat law: the panel's stack has no
+	# eighth row under the PANELFIT clearance law, so a new
+	# dial pairs with an existing full-width row, as WALL
+	# MOTION paired with STARS). Both dials take the pair
+	# width and the pair label budget (~21 characters at the
+	# standing title size - the machined_button title has no
+	# never-clip fit), so the standing label shortens by one
+	# word: VR STICKS SCROLL: ON/OFF. The full names stand on
+	# the desk switch, in the manual, and in each dial's
+	# press message.
 	_setup_panel_vrsticks_btn = ClickableQuad.new()
-	_setup_panel_vrsticks_btn.setup("setup_setting_vr_stick_scroll", "", placeholder, Vector2(2.01, 0.17))
-	_setup_panel_vrsticks_btn.position = Vector3(0.0, -1.11, 0.0)
+	_setup_panel_vrsticks_btn.setup("setup_setting_vr_stick_scroll", "", placeholder, Vector2(0.98, 0.17))
+	_setup_panel_vrsticks_btn.position = Vector3(-0.515, -1.11, 0.0)
 	_setup_panel.add_child(_setup_panel_vrsticks_btn)
+	# The stay-in-VR dial (FIX166): STAY IN VR: ON/OFF, the
+	# STARS dial's terms (the label states the standing
+	# value; a press flips it in the room at once and Main
+	# persists it via hold_resident_toggled). ON by default:
+	# at the hand-off the launcher stays resident in the
+	# room, and the room itself returns when the table
+	# exits - no desktop, no fresh boot. OFF is the
+	# pre-FIX166 behaviour. Main owns the behaviour; the
+	# room holds only the dial's face.
+	_setup_panel_hold_btn = ClickableQuad.new()
+	_setup_panel_hold_btn.setup("setup_setting_hold_resident", "", placeholder, Vector2(0.98, 0.17))
+	_setup_panel_hold_btn.position = Vector3(0.515, -1.11, 0.0)
+	_setup_panel.add_child(_setup_panel_hold_btn)
 	# ENDGAME (Part B): the panel's buttons wear the machined
 	# dress - their focus read is the bevel-lift (lifted
 	# gradient + a step toward the eye), not the frame, so
@@ -11912,7 +11991,7 @@ func _build_setup_panel() -> void:
 			_setup_panel_wovp_paste_btn, _setup_panel_wovp_test_btn,
 			_setup_panel_stars_btn, _setup_panel_motion_btn,
 			_setup_panel_ipdb_btn, _setup_panel_back_btn, _setup_panel_watcher_btn,
-			_setup_panel_arrows_btn, _setup_panel_vrsticks_btn]:
+			_setup_panel_arrows_btn, _setup_panel_vrsticks_btn, _setup_panel_hold_btn]:
 		bq.suppress_frame = true
 		_setup_btn_home[bq] = bq.position
 	if _setup_downloader == null:
@@ -11982,7 +12061,8 @@ func _fill_setup_panel_textures(gen: int) -> void:
 		[_setup_panel_back_btn, "BACK", true, Vector2i(672, 116)],
 		[_setup_panel_watcher_btn, "PINEMHI WATCHER: " + ("ON" if _pinemhi_manage_watcher else "OFF"), false, Vector2i(1372, 116)],
 		[_setup_panel_arrows_btn, "EDGE ARROWS: " + ("ON" if _edge_arrows else "OFF"), false, Vector2i(1372, 116)],
-		[_setup_panel_vrsticks_btn, "VR STICKS SCROLL WALL: " + ("ON" if _vr_stick_scroll else "OFF"), false, Vector2i(1372, 116)],
+		[_setup_panel_vrsticks_btn, "VR STICKS SCROLL: " + ("ON" if _vr_stick_scroll else "OFF"), false, Vector2i(672, 116)],
+		[_setup_panel_hold_btn, "STAY IN VR: " + ("ON" if _hold_resident else "OFF"), false, Vector2i(672, 116)],
 	]
 	for lifted_pass: bool in [false, true]:
 		for b: Array in btns:
@@ -12893,6 +12973,32 @@ func end_launch_failed(game: GameEntry, reason: String) -> void:
 	_rebuild_wall()
 
 
+## FIX166: the table session ended and the RESIDENT room
+## resumes - the stay-in-VR hold's return (the watchdog
+## signalled through the contract; Main calls here, then
+## consumes the return origin, which lands the focus
+## where a cold-boot return would have). The failure
+## path's unfreeze minus the failure: the wait's marks
+## clear (the marker, the banner's note), the detail's
+## Play restores if the detail stands open, a scan held
+## during the session adopts (the GRADFIX14 act, the
+## failure path's own), and the wall rebuilds - which is
+## what re-seats the panels and re-derives their pick
+## states, exactly as after a failed load. In detail mode
+## the rebuild waits for the detail's close, as the
+## failure path leaves it.
+func end_launch_resumed(game: GameEntry) -> void:
+	_launching_game_id = ""
+	_refresh_launch_marker() ## FIX139: the wait is over - the marker clears with it
+	_status_note = ""
+	if _detail != null and _detail.is_open():
+		_detail.set_launching(false)
+	_adopt_pending_library()
+	if _mode == "detail":
+		return
+	_rebuild_wall()
+
+
 ## FIX139: the LOADING marker's one writer. The marker stands
 ## on exactly the pooled panel whose game the wait is loading,
 ## and only when the launch's surface is the wall (a detail
@@ -13146,6 +13252,14 @@ func _apply_wall_alpha(a: float) -> void:
 ## placard smoke reads the placard): is a wait in progress, what
 ## the banner note says, where focus sits, how many focus stops
 ## exist, and the rail quads by key.
+## FIX166: whether the detail view stands open - Main's
+## hold resume reads it to defer the return origin's
+## consumption until the detail closes (the origin seats
+## wall focus; the detail owns the room while it stands).
+func is_detail_open() -> bool:
+	return _detail != null and _detail.is_open()
+
+
 func is_launch_in_wait() -> bool:
 	return _launching_game_id != ""
 
@@ -13940,6 +14054,119 @@ func _exit_tree() -> void:
 		_scroll_telemetry_started = false
 
 
+## FIX166 BULGE: open a dump window (called at a wall
+## rebuild's head while the seam stands): the window runs
+## ~2 s of frames and APPENDS to the boot's file (the
+## first open of the process truncates it) - the entry
+## sequence rebuilds repeatedly, and the streaming window
+## is never the last one, so no window may eat another's
+## story. Every record carries the rebuild's serial.
+func _bulge_dump_open() -> void:
+	if not _bulge_dump_booted:
+		_bulge_dump_booted = true
+		var f: FileAccess = FileAccess.open("user://bulge_dump.jsonl", FileAccess.WRITE)
+		if f != null:
+			f.close()
+	_bulge_dump_serial += 1
+	_bulge_dump_until_msec = Time.get_ticks_msec() + 2000
+	_bulge_dump_frames = 0
+	_bulge_dump_write_frame() ## the head milestone: the wall as the rebuild starts (frames can stall for seconds inside a heavy build - the milestones carry the story even when no frame ticks)
+
+
+## FIX166 BULGE: one frame of the dump. For every seated
+## panel: its grid coord, its own world height (the AABB
+## of its mesh, transformed - rotation-proof), and the
+## same for every descendant mesh, named by its path
+## under the panel. The bulge - one node standing ~2x
+## card height while the faces stream in - cannot hide
+## in this record: whatever grows, its name and its
+## frames are here.
+func _bulge_dump_tick() -> void:
+	if Time.get_ticks_msec() > _bulge_dump_until_msec:
+		_bulge_dump_until_msec = 0
+		print("PVLDS BULGE DUMP: window closed (rebuild %d) - %d frames written to user://bulge_dump.jsonl" % [_bulge_dump_serial, _bulge_dump_frames])
+		return
+	_bulge_dump_write_frame()
+
+
+## FIX166 BULGE: write one frame of the dump (the per-frame
+## tick's body, also called at the rebuild's head and tail
+## milestones - see _bulge_dump_open).
+func _bulge_dump_write_frame() -> void:
+	_bulge_dump_frames += 1
+	var f: FileAccess = FileAccess.open("user://bulge_dump.jsonl", FileAccess.READ_WRITE)
+	if f == null:
+		f = FileAccess.open("user://bulge_dump.jsonl", FileAccess.WRITE)
+	if f == null:
+		return
+	f.seek_end()
+	for idx: int in range(_panels.size()):
+		var p: ClickableQuad = _panels[idx]
+		if p == null or not is_instance_valid(p):
+			continue
+		var coord: Vector2i = _grid_coord(idx)
+		var stack: Array = [[p, "panel"]]
+		if idx < _panel_launches.size() and _panel_launches[idx] != null and is_instance_valid(_panel_launches[idx]):
+			stack.append([_panel_launches[idx], "launch"]) ## the launch quad overlays the same slot - it stands in the census too
+		while not stack.is_empty():
+			var item: Array = stack.pop_back() as Array
+			var nd: Node = item[0] as Node
+			var rel: String = str(item[1])
+			if nd is ClickableQuad and (nd == p or rel == "launch"):
+				# A quad root is an Area3D (no AABB of its
+				# own): its transform facts stand instead -
+				# quad_size, local scale, the global basis's
+				# column lengths, the origin.
+				var rq: ClickableQuad = nd as ClickableQuad
+				var pgt: Transform3D = rq.global_transform
+				var rqs: Vector2 = rq.quad_size()
+				var prec: Dictionary = {
+					"frame": _bulge_dump_frames,
+					"rebuild": _bulge_dump_serial,
+					"idx": idx,
+					"coord": [coord.x, coord.y],
+					"node": rel,
+					"quad_size": [rqs.x, rqs.y],
+					"scale": [rq.scale.x, rq.scale.y, rq.scale.z],
+					"basis": [snappedf(pgt.basis.x.length(), 0.001), snappedf(pgt.basis.y.length(), 0.001), snappedf(pgt.basis.z.length(), 0.001)],
+					"origin": [snappedf(pgt.origin.x, 0.001), snappedf(pgt.origin.y, 0.001), snappedf(pgt.origin.z, 0.001)],
+					"visible": rq.is_visible_in_tree(),
+				}
+				f.store_line(JSON.stringify(prec))
+			if nd is MeshInstance3D:
+				var mi: MeshInstance3D = nd as MeshInstance3D
+				var aabb: AABB = mi.get_aabb()
+				var gt: Transform3D = mi.global_transform
+				var lo: Vector3 = Vector3(INF, INF, INF)
+				var hi: Vector3 = Vector3(-INF, -INF, -INF)
+				for cx: int in range(2):
+					for cy: int in range(2):
+						for cz: int in range(2):
+							var corner: Vector3 = aabb.position + Vector3(
+								aabb.size.x if cx == 1 else 0.0,
+								aabb.size.y if cy == 1 else 0.0,
+								aabb.size.z if cz == 1 else 0.0)
+							var w: Vector3 = gt * corner
+							lo = lo.min(w)
+							hi = hi.max(w)
+				var rec: Dictionary = {
+					"frame": _bulge_dump_frames,
+					"rebuild": _bulge_dump_serial,
+					"idx": idx,
+					"coord": [coord.x, coord.y],
+					"node": rel,
+					"h": snappedf(hi.y - lo.y, 0.001),
+					"w": snappedf(hi.x - lo.x, 0.001),
+					"y0": snappedf(lo.y, 0.001),
+					"y1": snappedf(hi.y, 0.001),
+					"visible": mi.is_visible_in_tree(),
+				}
+				f.store_line(JSON.stringify(rec))
+			for ch: Node in nd.get_children():
+				stack.append([ch, rel + "/" + ch.name])
+	f.close()
+
+
 func _process(delta: float) -> void:
 	var tel_proc_t0: int = Time.get_ticks_usec() ## GRADFIX17 telemetry: this frame's room-side segment clock
 	# The flat (non-XR) camera is STATIC at the seated viewpoint - the
@@ -14007,6 +14234,8 @@ func _process(delta: float) -> void:
 	var telemetry_applied_yaw_before: float = _wall.rotation.y if _wall != null else _drum_yaw
 	_update_background(delta) ## the starfield drift (GRADFIX4 item 5d) - its own beat, ungated
 	_rb_update() ## SUBMITPANEL: the submit read-back's poll clock - asks Main for the next board fetch when one falls due
+	if _bulge_dump_until_msec != 0:
+		_bulge_dump_tick() ## FIX166 BULGE: the transform dump's per-frame write (inert unless the seam opened a window)
 	if _plates_pending:
 		# Nameplates re-derive from the labels' live AABBs
 		# until every standing card's plate wears its shaped
@@ -14683,81 +14912,84 @@ func _submit_move_focus(dir: Vector2) -> void:
 
 
 ## FIX164: the SETUP panel's focus graph (the SUBMITNAV
-## cure, mirrored): the panel is a ladder of seven rows -
-## four pair rows over three full-width rows -
+## cure, mirrored): the panel is a ladder of rows in
+## layout order -
 ##   [SCAN | DOWNLOAD]  [PASTE | TEST]  [STARS | MOTION]
-##   [IPDB | BACK]      [WATCHER]       [ARROWS]  [VRSTICKS]
+##   [IPDB | BACK]      [WATCHER]       [ARROWS]
+##   [VRSTICKS | STAY IN VR]
+## (FIX166: the last row is a pair - STAY IN VR paired
+## with VR STICKS under the panel's no-eighth-row law, so
+## the ladder's rows no longer sort pairs-over-fulls; the
+## law below is stated per ROW, not per kind.)
 ## LEFT/RIGHT inside a pair swaps partners; on a full-width
-## row it stays (no wrap, no jump). DOWN keeps the side:
-## pair row -> same side, next pair row; either row-4
-## button -> WATCHER; WATCHER -> ARROWS -> VRSTICKS ->
-## stay. UP keeps the side: pair row -> same side, previous
-## pair row; the top pair row stays; VRSTICKS -> ARROWS ->
-## WATCHER -> the row-4 button on the remembered side
-## (_setup_last_side, tracked in _set_focused, seeded LEFT
-## at panel open) - climbing out of the ladder returns you
-## to the column you descended from. Rows are built from
+## row it stays (no wrap, no jump). DOWN/UP move one row:
+## pair -> pair keeps the side; pair -> full-width lands
+## on the rung; full-width -> pair lands on the REMEMBERED
+## side (_setup_last_side, tracked in _set_focused, seeded
+## LEFT at panel open) - crossing between the pair block
+## and the rungs, in either direction, returns you to the
+## column you came from; full-width -> full-width walks
+## the rungs. The ladder's ends stay. Rows are built from
 ## the panel's button vars in layout order, never screen
 ## positions, so the view can never enter the equation.
 ## Drawn focus == real focus holds by construction: every
 ## landing goes through _set_focused.
 func _setup_move_focus(dir: Vector2) -> void:
-	var pairs: Array = [
+	var rows: Array = [
 		[_setup_panel_scan_btn, _setup_panel_dl_btn],
 		[_setup_panel_wovp_paste_btn, _setup_panel_wovp_test_btn],
 		[_setup_panel_stars_btn, _setup_panel_motion_btn],
 		[_setup_panel_ipdb_btn, _setup_panel_back_btn],
+		[_setup_panel_watcher_btn],
+		[_setup_panel_arrows_btn],
+		[_setup_panel_vrsticks_btn, _setup_panel_hold_btn],
 	]
-	var full: Array = [_setup_panel_watcher_btn, _setup_panel_arrows_btn, _setup_panel_vrsticks_btn]
 	var horizontal: bool = absf(dir.x) > 0.5
-	# Locate the standing focus: a pair seat (row, side) or
-	# a full-width rung.
-	var prow: int = -1
-	var pside: int = -1
-	for r: int in range(pairs.size()):
-		for s: int in range(2):
-			if pairs[r][s] != null and pairs[r][s] == _focused:
-				prow = r
-				pside = s
-	var frung: int = -1
-	if prow < 0:
-		for f: int in range(full.size()):
-			if full[f] != null and full[f] == _focused:
-				frung = f
-	if prow < 0 and frung < 0:
+	# Locate the standing focus: its row, and its side when
+	# the row is a pair.
+	var row: int = -1
+	var side: int = -1
+	for r: int in range(rows.size()):
+		var seats: Array = rows[r] as Array
+		for s: int in range(seats.size()):
+			if seats[s] != null and seats[s] == _focused:
+				row = r
+				side = s
+	if row < 0:
 		return ## focus stands outside the ladder (cannot happen while the panel owns the room); stay
 	if horizontal:
-		if prow >= 0:
-			var partner: ClickableQuad = pairs[prow][1 - pside] as ClickableQuad
+		var seats: Array = rows[row] as Array
+		if seats.size() == 2 and side >= 0:
+			var partner: ClickableQuad = seats[1 - side] as ClickableQuad
 			if partner != null:
 				_set_focused(partner)
 		return
-	if dir.y > 0.5: ## DOWN
-		if prow >= 0:
-			if prow < pairs.size() - 1:
-				var next: ClickableQuad = pairs[prow + 1][pside] as ClickableQuad
-				if next != null:
-					_set_focused(next)
-			elif full[0] != null:
-				_set_focused(full[0])
-		elif frung >= 0 and frung < full.size() - 1:
-			var nfull: ClickableQuad = full[frung + 1] as ClickableQuad
-			if nfull != null:
-				_set_focused(nfull)
-	elif dir.y < -0.5: ## UP
-		if prow >= 0:
-			if prow > 0:
-				var prev: ClickableQuad = pairs[prow - 1][pside] as ClickableQuad
-				if prev != null:
-					_set_focused(prev)
-		elif frung > 0:
-			var pfull: ClickableQuad = full[frung - 1] as ClickableQuad
-			if pfull != null:
-				_set_focused(pfull)
-		elif frung == 0:
-			var home: ClickableQuad = pairs[pairs.size() - 1][_setup_last_side] as ClickableQuad
-			if home != null:
-				_set_focused(home)
+	var step: int = 0
+	if dir.y > 0.5:
+		step = 1 ## DOWN
+	elif dir.y < -0.5:
+		step = -1 ## UP
+	if step == 0:
+		return
+	var target: int = row + step
+	if target < 0 or target >= rows.size():
+		return ## the ladder's ends stay
+	var tseats: Array = rows[target] as Array
+	var landing: ClickableQuad = null
+	if tseats.size() == 2:
+		# A pair row: the standing side when we stand on a
+		# pair, the remembered side when we cross from a
+		# rung (a rung's only seat records side 0, which is
+		# not a side at all - the standing row's size is
+		# what tells a pair from a rung). One rule for both
+		# crossings: down into the bottom pair, up out of
+		# the top rung alike.
+		var use_side: int = side if (rows[row] as Array).size() == 2 else _setup_last_side
+		landing = tseats[use_side] as ClickableQuad
+	elif not tseats.is_empty():
+		landing = tseats[0] as ClickableQuad
+	if landing != null:
+		_set_focused(landing)
 
 
 ## FIX164: the detail view's focus graph, derived at move

@@ -22,6 +22,7 @@ var _args_edit: LineEdit
 var _herding_check: CheckBox
 var _edge_arrows_check: CheckBox ## FIX123: the Edge Arrows session switch - the desktop face of the config's edge_arrows key (FIX122 put the dial on the in-room SETUP panel)
 var _vr_stick_check: CheckBox ## FIX160: the VR Sticks Scroll Wall session switch - the desktop face of the config's vr_stick_scroll key (the dial stands on the in-room SETUP panel)
+var _hold_resident_check: CheckBox ## FIX166: the Stay in VR between tables session switch - the desktop face of the config's hold_resident key (the dial stands on the in-room SETUP panel as STAY IN VR)
 var _wall_motion_check: CheckBox ## FIX163: the Smooth Wall Motion session switch - the desktop face of the config's wall_motion_mode key (checked = smooth, the default; the dial stands on the in-room SETUP panel)
 var _db_edit: LineEdit
 var _folder_rows: VBoxContainer
@@ -1194,6 +1195,26 @@ func _build_ui() -> void:
 	wall_motion_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	wall_motion_note.add_theme_color_override("font_color", RoomSpecs.STRIP_LABEL_REST)
 	step4.add_child(wall_motion_note)
+	# FIX166: the Stay in VR between tables switch - the
+	# desktop face of the config's hold_resident key, on the
+	# VR Sticks pattern (a session switch beside it): same
+	# switch, same key, one truth, and the flip saves on
+	# the spot through the same apply. On (the default):
+	# LaunchPin stays in the room while a table plays and
+	# the room itself returns when the table exits - no
+	# desktop, no fresh boot. Off is the old behaviour:
+	# LaunchPin exits while the table plays and a fresh
+	# copy comes up when it ends.
+	_hold_resident_check = CheckBox.new()
+	_hold_resident_check.text = "Stay in VR between tables"
+	_hold_resident_check.tooltip_text = "When a table starts, LaunchPin hands over to it without leaving VR, and when the table exits the room you were in is simply there again — no desktop in between, no fresh start. Turn this off and LaunchPin exits while a table plays, as it did before. The same switch stands on the in-VR setup panel as STAY IN VR."
+	_hold_resident_check.toggled.connect(func(_on: bool) -> void: _apply_session_settings())
+	step4.add_child(_hold_resident_check)
+	var hold_resident_note: Label = Label.new()
+	hold_resident_note.text = "LaunchPin stays in the room while a table plays, and the room returns when it exits — on by default."
+	hold_resident_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hold_resident_note.add_theme_color_override("font_color", RoomSpecs.STRIP_LABEL_REST)
+	step4.add_child(hold_resident_note)
 
 	# CHECKLIST: the optional steps' way out, at each
 	# step's foot - "Skip for now", shown only in checklist
@@ -1465,10 +1486,10 @@ func _fill_from_config() -> void:
 
 
 ## The session widgets from the config - the fill half of the
-## live-settings pair (see _apply_session_settings). Four session
+## live-settings pair (see _apply_session_settings). Five session
 ## switches stand: Focus herding, (FIX123) Edge arrows,
-## (FIX160) VR sticks scroll the wall, and (FIX163) Smooth
-## wall motion. (The
+## (FIX160) VR sticks scroll the wall, (FIX163) Smooth
+## wall motion, and (FIX166) Stay in VR between tables. (The
 ## close duty lost its checkbox when the exit model was
 ## simplified - the watchdog closes the editor unconditionally
 ## now - and hold-to-exit was stricken outright, 2026-10-22.)
@@ -1477,6 +1498,7 @@ func _fill_session_widgets() -> void:
 	_edge_arrows_check.button_pressed = _config.edge_arrows
 	_vr_stick_check.button_pressed = _config.vr_stick_scroll
 	_wall_motion_check.button_pressed = _config.wall_motion_mode == "smooth"
+	_hold_resident_check.button_pressed = _config.hold_resident
 
 
 func _collect_into_config() -> void:
@@ -1505,6 +1527,7 @@ func _collect_session_settings() -> void:
 	_config.edge_arrows = _edge_arrows_check.button_pressed
 	_config.vr_stick_scroll = _vr_stick_check.button_pressed
 	_config.wall_motion_mode = "smooth" if _wall_motion_check.button_pressed else "stepped"
+	_config.hold_resident = _hold_resident_check.button_pressed
 
 
 ## The session switches (focus herding, edge arrows) are live
@@ -1526,6 +1549,7 @@ func _apply_session_settings() -> void:
 	var prev_edge_arrows: bool = _config.edge_arrows
 	var prev_vr_stick_scroll: bool = _config.vr_stick_scroll
 	var prev_wall_motion_mode: String = _config.wall_motion_mode
+	var prev_hold_resident: bool = _config.hold_resident
 	_collect_session_settings()
 	if _config.save_to_disk():
 		_mark_step_done(3)
@@ -1537,6 +1561,7 @@ func _apply_session_settings() -> void:
 	_config.edge_arrows = prev_edge_arrows
 	_config.vr_stick_scroll = prev_vr_stick_scroll
 	_config.wall_motion_mode = prev_wall_motion_mode
+	_config.hold_resident = prev_hold_resident
 	_filling_from_config = true
 	_fill_session_widgets()
 	_filling_from_config = false

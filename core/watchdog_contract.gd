@@ -70,6 +70,31 @@ extends RefCounted
 ##                    hold_exit_button from older builds is
 ##                    still not read, and there is no
 ##                    close-duty key. Schema stays v2.
+##   hold_resident    FIX166: the config's stay-in-VR toggle,
+##                    mirrored for the watchdog exactly like
+##                    focus_herding (checkin/launch). ON: the
+##                    launcher stays resident at the hand-off,
+##                    and at the session's end the watchdog
+##                    signals the return (return_signalled_unix
+##                    below) instead of relaunching. Absent in
+##                    contracts written before the field
+##                    existed: loads default it OFF - today's
+##                    behaviour for those builds' sessions.
+##   return_signalled_unix  FIX166: WATCHDOG-owned: stamped
+##                    once when a holding session's end is
+##                    signalled to the resident launcher (the
+##                    game died in "live", or the closer's
+##                    ladder gave up on it - the session-end
+##                    judgement either way), in the same merged
+##                    write that consumes the session
+##                    (session_state "returned", game_pid 0).
+##                    The resident launcher polls it for its
+##                    own session and resumes the room. The
+##                    launcher never writes it, except to
+##                    CLEAR it when a fresh session is armed
+##                    (checkin / perform_launch) - the
+##                    hold_exit_fired_unix exception, verbatim.
+##                    Schema stays v2.
 ##   session_id       increments on every launch; how the watchdog
 ##                    knows a NEW session was armed after a relaunch
 ##   session_state    idle | loading | live | returned | failed
@@ -167,6 +192,8 @@ var pinemhi_watcher_pid: int = 0
 var pinemhi_watcher_state: String = ""
 var hold_exit_enabled: bool = true
 var hold_exit_fired_unix: int = 0
+var hold_resident: bool = false
+var return_signalled_unix: int = 0
 var session_id: int = 0
 var session_state: String = "idle"
 var game_exe_path: String = ""
@@ -226,6 +253,8 @@ static func load_from_disk() -> WatchdogContract:
 	c.pinemhi_watcher_state = str(d.get("pinemhi_watcher_state", ""))
 	c.hold_exit_enabled = bool(d.get("hold_exit_enabled", true))
 	c.hold_exit_fired_unix = int(d.get("hold_exit_fired_unix", 0))
+	c.hold_resident = bool(d.get("hold_resident", false))
+	c.return_signalled_unix = int(d.get("return_signalled_unix", 0))
 	c.session_id = int(d.get("session_id", 0))
 	c.session_state = str(d.get("session_state", "idle"))
 	c.session_state = WatchdogContract.normalize_state(c.session_state)
@@ -264,6 +293,8 @@ func to_dictionary() -> Dictionary:
 	d["pinemhi_watcher_state"] = pinemhi_watcher_state
 	d["hold_exit_enabled"] = hold_exit_enabled
 	d["hold_exit_fired_unix"] = hold_exit_fired_unix
+	d["hold_resident"] = hold_resident
+	d["return_signalled_unix"] = return_signalled_unix
 	d["session_id"] = session_id
 	d["session_state"] = session_state
 	d["game_exe_path"] = game_exe_path

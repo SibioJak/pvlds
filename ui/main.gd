@@ -183,7 +183,12 @@ var _xr_enabled: bool = false
 var _xr_tried: bool = false
 var _launch_service: LaunchService = null
 var _intentional_launch_exit: bool = false ## quitting FOR a launch must not disarm the watchdog
-var _hold_nc_neverquit: bool = false ## FIX165 HOLD TEST: PVLDS_HOLD_NC=neverquit - _settle_launch still marks the session live but SKIPS the hand-off quit, so this launcher stays resident, room up and XR session alive, for the whole session (the loads consult's Q1 experiment). Unset = today's behaviour, byte for byte.
+var _hold_nc_neverquit: bool = false ## FIX165 HOLD TEST: PVLDS_HOLD_NC=neverquit - _settle_launch still marks the session live but SKIPS the hand-off quit, so this launcher stays resident, room up and XR session alive, for the whole session (the loads consult's Q1 experiment). FIX166: the seam survives as a bench force-on only - the product switch is the config's hold_resident dial, and the witness below is permanent.
+var _holding: bool = false ## FIX166: the launcher is holding a live table session resident (the stay-in-VR hold): the settle succeeded with residency in force, the room stands frozen behind the table, and _poll_hold watches the contract for the session's return signal or a hold-exit stamp.
+var _holding_session_id: int = 0 ## FIX166: the contract session the hold belongs to - the return stamp is only ever read against this session (the contract's stamps are session-scoped by the arm's clear).
+var _holding_game: GameEntry = null ## FIX166: the game the held session is playing - the resume hands it to the room's end_launch_resumed.
+var _hold_poll_msec: int = 0 ## FIX166: the hold poll's throttle stamp (the watchdog ticks at 400 ms; a ~250 ms poll lags it by one tick at worst).
+var _return_origin_deferred: bool = false ## FIX166: a resume landed while the detail view stood open: the return origin's consumption waits for the detail to close (the origin seats wall focus; the detail owns the room while it stands). Cleared by the next launch, which writes its own origin.
 var _xr_witness_last_state: int = -999 ## FIX165: the XR session state the witness last logged (-999 = nothing logged yet)
 var _xr_witness_ending_seen: bool = false ## FIX165: the session_ending signal has been entered in the witness log
 # WoVP read side (the Tournament Room round): Main owns the
@@ -658,7 +663,21 @@ var _sr_captured: bool = false
 var _sr_roll_saw: bool = false
 var _sr_roll_never: bool = true
 var _sr_start_col: int = -1
-var _smoke_panelnav: bool = false ## --pvlds-smoke-panelnav: FIX164 §3 - the SETUP panel's pad-navigation legs. Boots on the landing fixture, raises the panel, and walks it with REAL stick input (InputEventJoypadMotion fed through the Input singleton -> the room's own poll -> _move_focus): LEFT/RIGHT crosses at each of the four pair rows, the column runs and the full-width ladder obey the panel's graph law (see RoomView._setup_move_focus), every one of the 11 buttons is reached from the entry focus in one no-seating tour, and focus never leaves the panel's stops. PVLDS_SETUPNAV_NC=oldwalk restores the projection walk: the crossing and ladder legs must fail by name
+var _smoke_bulge: bool = false ## --pvlds-smoke-bulge: FIX166 - the wall bulge's conviction legs. Boots on the landing fixture with PVLDS_BULGE_DUMP set and the art feed delay-stretched by the runner (the field bulge lives in a streaming wall load), reads the entry rebuilds' transform dump back, and names any node that stood taller than 1.4x card height (the bulge: one centre tile at ~2x while the faces stream in). PASS is the law (no node convicts); a FAIL names the convicted node + mechanism - that failure IS the hunt's evidence.
+var _bulge_phase: int = 0 ## the bulge smoke's driver phase
+var _bulge_started: bool = false ## the bulge smoke's legs are running (async)
+var _bulge_done: bool = false ## the bulge smoke's legs are finished
+var _bulge_failures: int = 0 ## the bulge smoke's failed-leg count
+var _bulge_wait: int = 0 ## the bulge smoke's driver frame counter
+var _smoke_hold: bool = false ## --pvlds-smoke-hold: FIX166 - the stay-in-VR hold's contract-level legs. Boots on the landing fixture with a stub "VPX" (a sleeper process) and the dial ON: launch through the real _on_launch_requested, ride the load cap to the settle, assert the launcher HOLDS (no quit, room frozen); kill the stub and let the REAL watchdog signal the return through the contract, assert the room resumes in place (unfrozen, origin consumed, intentional-exit flag reset); launch a second time and assert the hold re-arms; finally stamp the hold-exit as the watchdog's gesture watcher would and let the app exit through its disarm - the RUNNER judges that leg from the contract + exit code. Proves the contract loop end to end; it does NOT prove the headset view (no XR session exists on this bench) - the field run is the hold's look judge.
+var _hold_phase: int = 0 ## the hold smoke's driver phase
+var _hold_started: bool = false ## the hold smoke's legs are running (async)
+var _hold_done: bool = false ## the hold smoke's resume legs are finished (the exit leg is the runner's to judge)
+var _hold_failures: int = 0 ## the hold smoke's failed-leg count
+var _hold_wait: int = 0 ## the hold smoke's driver frame counter
+var _hold_stub_pid: int = -1 ## the hold smoke's current stub "VPX" process id (the spawned child the launch returned)
+var _hold_first_session: int = 0 ## the hold smoke's first held session id (the second launch must outrank it)
+var _smoke_panelnav: bool = false ## --pvlds-smoke-panelnav: FIX164 §3 - the SETUP panel's pad-navigation legs. Boots on the landing fixture, raises the panel, and walks it with REAL stick input (InputEventJoypadMotion fed through the Input singleton -> the room's own poll -> _move_focus): LEFT/RIGHT crosses at each of the four pair rows, the column runs and the full-width ladder obey the panel's graph law (see RoomView._setup_move_focus), every one of the 12 buttons is reached from the entry focus in one no-seating tour, and focus never leaves the panel's stops. (FIX166: the tour and ladder legs cover the paired last row - VRSTICKS | STAY IN VR - and the remembered-side crossings onto it.) PVLDS_SETUPNAV_NC=oldwalk restores the projection walk: the crossing and ladder legs must fail by name
 var _pn_phase: int = 0
 var _pn_failures: int = 0
 var _pn_wait: int = 0
@@ -821,7 +840,7 @@ var _lockout_setup_fired: bool = false
 const LAUNCH_SETTLE_MSEC: int = 1500 ## table runtime up + this long = hand off
 const LAUNCH_CAP_MSEC: int = 45000 ## never hold the room hostage to a stuck load
 const LAUNCH_DEAD_GRACE_MSEC: int = 1500 ## a dead spawn pid gets this long for the watchdog's by-path window report before the launch is called failed
-const XR_WITNESS_FILE: String = "pvlds_xr_witness.log" ## FIX165: the hold test's session-state witness, in user:// beside the watchdog log
+const XR_WITNESS_FILE: String = "pvlds_xr_witness.log" ## FIX165: the hold test's session-state witness, in user:// beside the watchdog log. FIX166: permanent - truncated at every boot, the field's copy of the XR story (the FIX165 evidence made it the hold's first diagnostic)
 const XR_SESSION_STATE_NAMES: Array[String] = ["UNKNOWN", "IDLE", "READY", "SYNCHRONIZED", "VISIBLE", "FOCUSED", "STOPPING", "LOSS_PENDING", "EXITING"] ## OpenXRInterface.SessionState, by value
 var _launch_pending: bool = false
 var _launch_game: GameEntry = null
@@ -1120,6 +1139,10 @@ func _ready() -> void:
 		_smoke_smoothroll = true
 	if user_args.has("--pvlds-smoke-panelnav"):
 		_smoke_panelnav = true
+	if user_args.has("--pvlds-smoke-hold"):
+		_smoke_hold = true
+	if user_args.has("--pvlds-smoke-bulge"):
+		_smoke_bulge = true
 	if user_args.has("--pvlds-smoke-detailnav"):
 		_smoke_detailnav = true
 	if user_args.has("--pvlds-smoke-identity"):
@@ -1163,14 +1186,26 @@ func _ready() -> void:
 	# The pick-latency bench seam (PVLDS_BENCH): the room's
 	# fills print their phase timings + render counts.
 	RoomView.debug_bench = OS.has_environment("PVLDS_BENCH")
+	# FIX166 BULGE seam (PVLDS_BULGE_DUMP): the room dumps
+	# per-frame transforms across every wall rebuild's
+	# first ~2 s (see RoomView._bulge_dump_tick).
+	RoomView.debug_bulge_dump = OS.has_environment("PVLDS_BULGE_DUMP")
 	# FIX165 HOLD TEST seam (PVLDS_HOLD_NC=neverquit): the
 	# hand-off marks the session live but never quits - see
-	# _hold_nc_neverquit. An experiment switch, not a setting:
-	# the only readers are _settle_launch and the session
-	# witness (_poll_xr_witness).
+	# _hold_nc_neverquit. FIX166: a bench force-on only; the
+	# product switch is the config's hold_resident dial.
 	_hold_nc_neverquit = OS.get_environment("PVLDS_HOLD_NC") == "neverquit"
+	# FIX166: the XR session witness is a permanent seam -
+	# its file is truncated at every boot (the
+	# scroll_telemetry precedent) so a field copy always
+	# holds one run's story: boot, the session's states,
+	# the launch/settle/resume marks.
+	var witness_file: FileAccess = FileAccess.open("user://".path_join(XR_WITNESS_FILE), FileAccess.WRITE)
+	if witness_file != null:
+		witness_file.close()
+	_xr_witness_log("witness open: app boot")
 	if _hold_nc_neverquit:
-		_xr_witness_log("witness armed (PVLDS_HOLD_NC=neverquit): the hand-off quit will be skipped")
+		_xr_witness_log("hold seam: PVLDS_HOLD_NC=neverquit forces residency on (bench seam; the dial is the product switch)")
 	# The graduation's world-lock negative-control seam
 	# (PVLDS_BG_NC=drum): parents the background stack to the
 	# drum so the graduation smoke's lock leg fails by name.
@@ -1464,7 +1499,7 @@ func _ready() -> void:
 		_seeded_dummy = true
 		_seed_dummy_config()
 		configured = true
-	elif (_smoke_launch_game != "" or _smoke_lockout or _smoke_dpadexit or _smoke_nav or _smoke_input or _smoke_letters or _smoke_bootfocus or _smoke_cardback or _smoke_motion or _smoke_swingprobe or _smoke_landing or _smoke_facecache or _smoke_compose or _smoke_shaderface or _smoke_smoothroll or _smoke_panelnav or _smoke_detailnav or _smoke_identity or _smoke_jumpbench or _smoke_snappybench or _shot_pop_prefix != "" or _shot_strip_prefix != "" or _shot_mimic_prefix != "" or _smoke_setup_panel or _smoke_scanwall or _shot_setup_panel_path != "" or _shot_panelfit_path != "" or _smoke_tournament or _smoke_roomsubmit or _smoke_submitnav or _smoke_return or _smoke_focusfix or _smoke_backstep or _smoke_pinemhi1 or _smoke_loading or _smoke_scoremark or _smoke_pinemhi2 or _smoke_starfield) and not configured:
+	elif (_smoke_launch_game != "" or _smoke_lockout or _smoke_dpadexit or _smoke_nav or _smoke_input or _smoke_letters or _smoke_bootfocus or _smoke_cardback or _smoke_motion or _smoke_swingprobe or _smoke_landing or _smoke_facecache or _smoke_compose or _smoke_shaderface or _smoke_smoothroll or _smoke_panelnav or _smoke_hold or _smoke_bulge or _smoke_detailnav or _smoke_identity or _smoke_jumpbench or _smoke_snappybench or _shot_pop_prefix != "" or _shot_strip_prefix != "" or _shot_mimic_prefix != "" or _smoke_setup_panel or _smoke_scanwall or _shot_setup_panel_path != "" or _shot_panelfit_path != "" or _smoke_tournament or _smoke_roomsubmit or _smoke_submitnav or _smoke_return or _smoke_focusfix or _smoke_backstep or _smoke_pinemhi1 or _smoke_loading or _smoke_scoremark or _smoke_pinemhi2 or _smoke_starfield) and not configured:
 		# The smoke hook prefers a real installed config (its whole
 		# point is integrating against one); seeding is only the
 		# fallback. Seeding over a real config also breaks in exports,
@@ -1683,11 +1718,11 @@ func _xr_session_exiting() -> bool:
 	return false
 
 
-## FIX165 HOLD TEST witness: appends one line to
-## user://pvlds_xr_witness.log (beside the watchdog log),
-## stamped with the wall clock in ms. The file is the field
-## run's story, read back afterwards - it is never read by
-## the app itself.
+## FIX165 HOLD TEST witness (FIX166: permanent): appends
+## one line to user://pvlds_xr_witness.log (beside the
+## watchdog log), stamped with the wall clock in ms. The
+## file is the field run's story, read back afterwards -
+## it is never read by the app itself.
 func _xr_witness_log(line: String) -> void:
 	var path: String = "user://".path_join(XR_WITNESS_FILE)
 	var f: FileAccess = FileAccess.open(path, FileAccess.READ_WRITE)
@@ -1700,15 +1735,14 @@ func _xr_witness_log(line: String) -> void:
 	f.close()
 
 
-## FIX165: while the hold switch stands, poll the XR session
-## state every frame and enter every CHANGE in the witness
-## log - did the runtime move THIS session out of FOCUSED
-## when the table's own session started, and when? Cheap by
-## construction: one int compare per frame, one file append
-## per change. Inert when the switch is unset.
+## FIX165: poll the XR session state every frame and enter
+## every CHANGE in the witness log - did the runtime move
+## THIS session out of FOCUSED when the table's own session
+## started, and when? Cheap by construction: one int
+## compare per frame, one file append per change. FIX166:
+## the poll is permanent (it was gated on the test switch);
+## the witness is the hold's standing evidence.
 func _poll_xr_witness() -> void:
-	if not _hold_nc_neverquit:
-		return
 	if _xr_session_ending and not _xr_witness_ending_seen:
 		_xr_witness_ending_seen = true
 		_xr_witness_log("signal: session_ending received")
@@ -1779,6 +1813,10 @@ func _scan_worker() -> void:
 
 func _process(_delta: float) -> void:
 	_poll_launch()
+	_poll_hold() ## FIX166: the stay-in-VR hold's contract watch (inert unless a session is held)
+	if _return_origin_deferred and _room != null and not _room.is_detail_open():
+		_return_origin_deferred = false
+		_apply_return_origin() ## FIX166: the held resume's origin, consumed as the detail closed (see _resume_from_hold)
 	_poll_xr_witness()
 	if _smoke_placard:
 		_drive_placard_smoke()
@@ -1876,6 +1914,10 @@ func _process(_delta: float) -> void:
 		_drive_smoothroll_smoke()
 	if _smoke_panelnav:
 		_drive_panelnav_smoke()
+	if _smoke_hold:
+		_drive_hold_smoke()
+	if _smoke_bulge:
+		_drive_bulge_smoke()
 	if _smoke_detailnav:
 		_drive_detailnav_smoke()
 	if _smoke_identity:
@@ -2952,6 +2994,28 @@ func _on_room_vr_stick_scroll_toggled(on: bool) -> void:
 		_room.set_setup_panel_message("That VR sticks setting could NOT be saved - the config file is not writable, so the switch has been put back as it was.")
 
 
+## FIX166: the room SETUP panel's STAY IN VR dial - the
+## FIX160 terms exactly (flip + save, and a failed save
+## restores the config AND the dial, and says so on the
+## panel). The saved value reaches the behaviour through
+## the contract: LaunchService mirrors it into the
+## watchdog's file at checkin and at every launch, and
+## _residency_in_force reads the config at the settle.
+func _on_room_hold_resident_toggled(on: bool) -> void:
+	if _config == null:
+		return
+	_config.hold_resident = on
+	if _config.save_to_disk():
+		if _room != null:
+			_room.set_setup_panel_message("Stay in VR between tables: LaunchPin will stay in the room while a table plays, and the room will return when it exits." if on else "Stay in VR between tables: LaunchPin will exit while a table plays, as before.")
+		_refresh_setup_panel_health()
+		return
+	_config.hold_resident = not on
+	if _room != null:
+		_room.set_hold_resident(not on)
+		_room.set_setup_panel_message("That stay-in-VR setting could NOT be saved - the config file is not writable, so the switch has been put back as it was.")
+
+
 ## FIX163: the room SETUP panel's WALL MOTION dial - the
 ## FIX160 terms exactly (flip + save, and a failed save
 ## restores the config AND the dial, and says so on the
@@ -3340,6 +3404,7 @@ func _enter_room() -> void:
 		_room.pinemhi_watcher_toggled.connect(_on_room_pinemhi_watcher_toggled)
 		_room.edge_arrows_toggled.connect(_on_room_edge_arrows_toggled)
 		_room.vr_stick_scroll_toggled.connect(_on_room_vr_stick_scroll_toggled)
+		_room.hold_resident_toggled.connect(_on_room_hold_resident_toggled)
 		_room.wall_motion_toggled.connect(_on_room_wall_motion_toggled)
 		_room.wovp_submit_requested.connect(_on_room_wovp_submit_requested)
 		_room.wovp_key_test_requested.connect(_on_room_wovp_key_test)
@@ -3348,6 +3413,7 @@ func _enter_room() -> void:
 		_room.set_pinemhi_manage_watcher(_config.pinemhi_manage_watcher) ## PINEMHI2 (Part B): the SETUP dial's standing value
 		_room.set_edge_arrows(_config.edge_arrows) ## FIX122: the SETUP dial's standing value (OFF by default)
 		_room.set_vr_stick_scroll(_config.vr_stick_scroll) ## FIX160: the SETUP dial's standing value (ON by default)
+		_room.set_hold_resident(_config.hold_resident) ## FIX166: the SETUP dial's standing value (ON by default)
 		_room.set_wall_motion_mode(_config.wall_motion_mode)
 		_room.launch_requested.connect(_on_launch_requested)
 		_room.exit_requested.connect(_on_exit_requested)
@@ -3484,8 +3550,8 @@ func _on_launch_requested(game: GameEntry, build: TableBuild) -> void:
 		_launch_started_msec = Time.get_ticks_msec()
 		_launch_runtime_seen_msec = -1
 		_launch_pid_dead_msec = -1
-		if _hold_nc_neverquit:
-			_xr_witness_log("MARK launch: %s (session %d)" % [game.title, _launch_session_id])
+		_return_origin_deferred = false ## FIX166: a fresh launch writes its own origin; a stale deferral from a held session must never consume against it
+		_xr_witness_log("MARK launch: %s (session %d)" % [game.title, _launch_session_id])
 		# RETURN: record where this launch came from, on disk
 		# NOW - the load wait's hand-off leaves this process,
 		# and the record is what the return boot reads to land
@@ -3580,12 +3646,24 @@ func _poll_launch() -> void:
 		_settle_launch(true, "the load cap was reached")
 
 
-## The wait resolves. Success: mark the session live and exit
-## completely - absence during play is still the design. Failure:
-## mark it failed, put the failure on the wall, keep browsing.
-## (FIX165 HOLD TEST: with PVLDS_HOLD_NC=neverquit the success
-## path marks live and then stays - the quit alone is skipped,
-## as an experiment; see _hold_nc_neverquit.)
+## FIX166: residency in force for the NEXT settle - the
+## config's hold_resident dial, or the FIX165 bench seam
+## forcing it on. Read at the settle, never cached: a dial
+## flipped during the load wait decides the hand-off it is
+## flipped in.
+func _residency_in_force() -> bool:
+	if _hold_nc_neverquit:
+		return true
+	return _config != null and _config.hold_resident
+
+
+## The wait resolves. Success: mark the session live, then
+## either hold resident (FIX166: the stay-in-VR dial, ON by
+## default - the room stays frozen behind the table and
+## resumes in place when the watchdog signals the return)
+## or exit completely, the pre-FIX166 design. Failure:
+## mark it failed, put the failure on the wall, keep
+## browsing - identical on both dial settings.
 func _settle_launch(ok: bool, reason: String) -> void:
 	if not _launch_pending:
 		return
@@ -3595,9 +3673,9 @@ func _settle_launch(ok: bool, reason: String) -> void:
 	var elapsed: float = float(Time.get_ticks_msec() - _launch_started_msec) / 1000.0
 	if ok:
 		_launch_service.mark_live()
-		if _hold_nc_neverquit:
-			_xr_witness_log("MARK settle ok=true reason=\"%s\" after %.1fs - hand-off quit SKIPPED (hold test)" % [reason, elapsed])
-		print("PVLDS LAUNCH: hand-off complete (%s) after %.1fs; %s" % [reason, elapsed, "HOLD TEST - staying resident" if _hold_nc_neverquit else "launcher exiting"])
+		var stay: bool = _residency_in_force()
+		_xr_witness_log("MARK settle ok=true reason=\"%s\" after %.1fs - %s" % [reason, elapsed, "staying resident (stay-in-VR hold)" if stay else "hand-off quit"])
+		print("PVLDS LAUNCH: hand-off complete (%s) after %.1fs; %s" % [reason, elapsed, "staying resident - the room returns when the table exits" if stay else "launcher exiting"])
 		_intentional_launch_exit = true
 		_request_art_warm_stop()
 		if _smoke_verdict_pending:
@@ -3608,12 +3686,18 @@ func _settle_launch(ok: bool, reason: String) -> void:
 				get_tree().quit(1)
 				return
 			print("PVLDS LOCKOUT SMOKE: PASS - the wait stayed deaf, the window close was ignored, and the hand-off completed (%s)" % reason)
-		if _hold_nc_neverquit:
-			# FIX165 HOLD TEST: the whole point - the session
-			# is live, the contract says so, and this launcher
-			# does NOT leave. It stays in its frozen begin_launch
-			# room (see STATUS.md) until closed by hand.
-			print("PVLDS LAUNCH: HOLD TEST (PVLDS_HOLD_NC=neverquit): staying resident for the whole session")
+		if stay:
+			# FIX166: the session is live, the contract says
+			# so, and this launcher does NOT leave. It stays
+			# in its frozen begin_launch room; _poll_hold
+			# watches the contract for the watchdog's return
+			# signal (or a hold-exit stamp) and the room
+			# resumes in place - no relaunch, no cold boot.
+			_holding = true
+			_holding_session_id = _launch_session_id
+			_holding_game = game
+			_hold_poll_msec = 0
+			print("PVLDS LAUNCH: HOLD (stay in VR): staying resident for the whole session; the return comes through the contract")
 		else:
 			get_tree().quit()
 	else:
@@ -3623,8 +3707,7 @@ func _settle_launch(ok: bool, reason: String) -> void:
 		_state.clear_return_origin()
 		_state.save_to_disk()
 		_launch_service.fail_launch()
-		if _hold_nc_neverquit:
-			_xr_witness_log("MARK settle ok=false reason=\"%s\" (launcher resident, as on any failed load)" % reason)
+		_xr_witness_log("MARK settle ok=false reason=\"%s\" (launcher resident, as on any failed load)" % reason)
 		printerr("PVLDS LAUNCH: failed - ", reason)
 		if _smoke_verdict_pending:
 			printerr("PVLDS SMOKE LAUNCH: FAIL - ", reason)
@@ -3636,6 +3719,81 @@ func _settle_launch(ok: bool, reason: String) -> void:
 			return
 		if _room != null and game != null:
 			_room.end_launch_failed(game, reason)
+
+
+## FIX166: the hold's poll (from _process; inert unless a
+## session is being held). Throttled to ~250 ms - the
+## watchdog ticks at 400 ms, so the poll can lag a signal
+## by one tick at worst. Two stamps, judged in this order:
+##  1. HOLD-EXIT: the watchdog stamps hold_exit_fired_unix
+##     when the player's hold fires DURING play (the
+##     gesture's during-load consumer lives in _poll_launch;
+##     this is its law extended past the settle): exit
+##     through the app's own Exit path - the disarm names
+##     the gesture - and nothing about the session returns.
+##  2. RETURN: the watchdog stamps return_signalled_unix
+##     and flips the state to "returned" when the session
+##     ends with this launcher alive (it skips its relaunch
+##     for exactly this): the room resumes in place.
+## Both stamps are session-scoped - perform_launch cleared
+## them when it armed THIS session - so a stamp standing
+## against our session id is this session's word.
+func _poll_hold() -> void:
+	if not _holding:
+		return
+	var now: int = Time.get_ticks_msec()
+	if now - _hold_poll_msec < 250:
+		return
+	_hold_poll_msec = now
+	var contract: WatchdogContract = WatchdogContract.load_from_disk()
+	if contract.session_id != _holding_session_id:
+		return
+	if contract.hold_exit_fired_unix > 0:
+		_holding = false
+		_holding_game = null
+		print("PVLDS HOLD: hold-exit signal from the watchdog; exiting")
+		_xr_witness_log("MARK hold-exit: the watchdog's stamp landed during the hold; exiting through the app's Exit path")
+		_request_art_warm_stop()
+		_launch_service.disarm("hold exit")
+		get_tree().quit()
+		return
+	if contract.return_signalled_unix > 0:
+		_resume_from_hold()
+
+
+## FIX166: the held session ended and the watchdog signalled
+## the return - the room resumes IN PLACE, the cold-boot
+## return's composition run by the process that never left:
+## the room unfreezes (end_launch_resumed), the return
+## origin the launch wrote is consumed exactly as a return
+## boot consumes it (return origin/FIX157 focus re-keyed,
+## the tournament restore re-pulling the WoVP boards and
+## the PINemHi weekly), the intentional-exit flag resets
+## (its settle-time set protected the hand-off instant;
+## the resident is a browsing app again and its window
+## close must disarm like any browsing close), and the art
+## warmer - stopped at the settle for the hold - warms
+## again, as a room entry warms. When the detail view
+## stands open (the launch came from it), the origin's
+## consumption defers to its close: the origin seats wall
+## focus, and the detail owns the room while it stands.
+func _resume_from_hold() -> void:
+	var game: GameEntry = _holding_game
+	var sid: int = _holding_session_id
+	_holding = false
+	_holding_game = null
+	_holding_session_id = 0
+	_xr_witness_log("MARK resume: session %d's return was signalled; the room resumes in place" % sid)
+	print("PVLDS HOLD: the table session ended; resuming the room in place (no relaunch, no cold boot)")
+	if _room != null and game != null:
+		_room.end_launch_resumed(game)
+	_intentional_launch_exit = false
+	if _room != null and _room.is_detail_open():
+		_return_origin_deferred = true
+	else:
+		_apply_return_origin()
+	if _art_warmer != null and _scanner != null:
+		_art_warmer.warm_library(_scanner.games)
 
 
 ## --pvlds-shot-launch: fire a real launch once the wall is ready,
@@ -6009,10 +6167,26 @@ func _setup_panel_surface_assertions() -> void:
 	_room._activate(_room.setup_panel_vrsticks_quad())
 	_setup_panel_expect(_config != null and _config.vr_stick_scroll and _room.vr_stick_scroll(),
 		"vr sticks: a second press turns the dial (and the config) back ON")
+	# FIX166: the STAY IN VR dial flips the config and the
+	# room together - pressed twice, so the panel is left as
+	# it was found (ON, the default: the staged config
+	# carries no key). The behaviour the dial gates (the
+	# settle's stay, the watchdog's return signal, the
+	# resume) is proven by the hold smoke and the watchdog's
+	# own tests; this leg proves the dial's two faces agree.
+	_setup_panel_expect(_config != null and _config.hold_resident,
+		"stay in vr: the dial starts ON (the config carries no key - the default is ON)")
+	_room._activate(_room.setup_panel_hold_quad())
+	_setup_panel_expect(_config != null and not _config.hold_resident and not _room.hold_resident(),
+		"stay in vr: one press turns the dial (and the config) OFF")
+	_room._activate(_room.setup_panel_hold_quad())
+	_setup_panel_expect(_config != null and _config.hold_resident and _room.hold_resident(),
+		"stay in vr: a second press turns the dial (and the config) back ON")
 	_setup_panel_expect(_room.setup_panel_ipdb_quad() != null, "XR setup: the panel has RE-APPLY IPDB DATA")
 	_setup_panel_expect(_room.setup_panel_watcher_quad() != null, "XR setup: the panel has PINEMHI WATCHER (the watcher dial row)")
 	_setup_panel_expect(_room.setup_panel_arrows_quad() != null, "XR setup: the panel has EDGE ARROWS (the chevron dial row, FIX122)")
 	_setup_panel_expect(_room.setup_panel_vrsticks_quad() != null, "XR setup: the panel has VR STICKS SCROLL WALL (the VR-controller scroll dial row, FIX160)")
+	_setup_panel_expect(_room.setup_panel_hold_quad() != null, "XR setup: the panel has STAY IN VR (the stay-in-VR dial, paired with VR STICKS on the last row, FIX166)")
 	_setup_panel_expect(not _room.has_method("setup_panel_hyper_quad"), "XR setup: the panel has NO HYPERSPACE row (FIX138: the dial is deleted with the warp)")
 	_setup_panel_expect(_room.setup_panel_back_quad() != null, "XR setup: the panel has BACK")
 	# PANELFIT (item 1): the reseated panel's bottom clears
@@ -6077,6 +6251,7 @@ func _setup_panel_surface_assertions() -> void:
 		and _room.setup_panel_watcher_quad().pick_enabled
 		and _room.setup_panel_arrows_quad().pick_enabled
 		and _room.setup_panel_vrsticks_quad().pick_enabled
+		and _room.setup_panel_hold_quad().pick_enabled
 		and _room.setup_panel_back_quad().pick_enabled,
 		"XR setup: the panel's own buttons are live")
 	# PANELFIT restatement: this leg was written when the
@@ -6090,7 +6265,8 @@ func _setup_panel_surface_assertions() -> void:
 	# FIX138: the HYPERSPACE dial's deletion returns it to NINE.
 	# FIX160: the VR STICKS dial makes it TEN.
 	# FIX163: the WALL MOTION dial's return makes it ELEVEN.
-	_setup_panel_expect(_room._focusables.size() == 11
+	# FIX166: the STAY IN VR dial makes it TWELVE.
+	_setup_panel_expect(_room._focusables.size() == 12
 		and _room._focusables.has(_room.setup_panel_scan_quad())
 		and _room._focusables.has(_room.setup_panel_download_quad())
 		and _room._focusables.has(_room.setup_panel_wovp_paste_quad())
@@ -6101,8 +6277,9 @@ func _setup_panel_surface_assertions() -> void:
 		and _room._focusables.has(_room.setup_panel_watcher_quad())
 		and _room._focusables.has(_room.setup_panel_arrows_quad())
 		and _room._focusables.has(_room.setup_panel_vrsticks_quad())
+		and _room._focusables.has(_room.setup_panel_hold_quad())
 		and _room._focusables.has(_room.setup_panel_back_quad()),
-		"XR setup: focus navigation is confined to the panel's eleven buttons")
+		"XR setup: focus navigation is confined to the panel's twelve buttons")
 	_setup_panel_expect(_room._focused == _room.setup_panel_scan_quad(),
 		"XR setup: focus opens on SCAN LIBRARY")
 	# Confinement under travel: TAB around the stops and
@@ -17592,6 +17769,8 @@ func _pn_name(q: ClickableQuad) -> String:
 		return "ARROWS"
 	if q == _room.setup_panel_vrsticks_quad():
 		return "VRSTICKS"
+	if q == _room.setup_panel_hold_quad():
+		return "STAYINVR"
 	return q.action_id
 
 
@@ -17662,11 +17841,13 @@ func _pn_legs_async() -> void:
 	var watcher: ClickableQuad = _room.setup_panel_watcher_quad()
 	var arrows: ClickableQuad = _room.setup_panel_arrows_quad()
 	var vrsticks: ClickableQuad = _room.setup_panel_vrsticks_quad()
+	var hold: ClickableQuad = _room.setup_panel_hold_quad()
 	_pn_expect(_room.focused_quad() == scan,
 		"panelnav entry: focus starts on SCAN (the panel's entry seat)")
 	# The pair crossings (the field report's core): seat
-	# each partner, flick across, expect the other.
-	var pairs: Array = [[scan, dl, "row 1"], [paste, testq, "row 2"], [stars, motion, "row 3"], [ipdb, back, "row 4"]]
+	# each partner, flick across, expect the other. FIX166:
+	# the last row is a pair too (VRSTICKS | STAY IN VR).
+	var pairs: Array = [[scan, dl, "row 1"], [paste, testq, "row 2"], [stars, motion, "row 3"], [ipdb, back, "row 4"], [vrsticks, hold, "row 7"]]
 	for pr: Array in pairs:
 		await _pn_seat(pr[0])
 		await _pn_step(JOY_AXIS_LEFT_X, 1.0, pr[1], "panelnav crossing %s RIGHT" % str(pr[2]))
@@ -17685,20 +17866,29 @@ func _pn_legs_async() -> void:
 	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, back, "panelnav right column DOWN 3")
 	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, watcher, "panelnav right column DOWN to WATCHER")
 	# The ladder: down to the bottom, no wrap; sideways on
-	# a full-width row stays.
+	# a full-width row stays. FIX166: the bottom is the
+	# paired last row now - the descent from the rungs
+	# lands on the REMEMBERED side (the right column was
+	# the last pair side stood on above, so ARROWS drops
+	# onto STAY IN VR), and the row crosses like any pair.
 	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, arrows, "panelnav ladder DOWN to ARROWS")
-	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, vrsticks, "panelnav ladder DOWN to VRSTICKS")
-	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, vrsticks, "panelnav ladder DOWN at the bottom stays")
-	await _pn_step(JOY_AXIS_LEFT_X, 1.0, vrsticks, "panelnav full-width RIGHT stays")
-	await _pn_step(JOY_AXIS_LEFT_X, -1.0, vrsticks, "panelnav full-width LEFT stays")
+	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, hold, "panelnav ladder DOWN to STAY IN VR (the remembered side)")
+	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, hold, "panelnav ladder DOWN at the bottom stays")
+	await _pn_step(JOY_AXIS_LEFT_X, -1.0, vrsticks, "panelnav row 7 crossing LEFT to VRSTICKS")
+	await _pn_step(JOY_AXIS_LEFT_X, 1.0, hold, "panelnav row 7 crossing RIGHT to STAY IN VR")
+	await _pn_seat(watcher)
+	await _pn_step(JOY_AXIS_LEFT_X, 1.0, watcher, "panelnav full-width RIGHT stays")
+	await _pn_step(JOY_AXIS_LEFT_X, -1.0, watcher, "panelnav full-width LEFT stays")
 	# The up law: the ladder climbs back to the pair row on
 	# the side the player descended from (the right column
 	# was the last pair side stood on above).
-	await _pn_step(JOY_AXIS_LEFT_Y, -1.0, arrows, "panelnav ladder UP to ARROWS")
-	await _pn_step(JOY_AXIS_LEFT_Y, -1.0, watcher, "panelnav ladder UP to WATCHER")
 	await _pn_step(JOY_AXIS_LEFT_Y, -1.0, back, "panelnav UP from WATCHER returns to the descended side (BACK)")
 	await _pn_seat(ipdb)
 	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, watcher, "panelnav descend from IPDB")
+	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, arrows, "panelnav ladder DOWN from WATCHER to ARROWS")
+	await _pn_step(JOY_AXIS_LEFT_Y, 1.0, vrsticks, "panelnav ladder DOWN to VRSTICKS (the remembered side: IPDB's column)")
+	await _pn_step(JOY_AXIS_LEFT_Y, -1.0, arrows, "panelnav row 7 UP to ARROWS")
+	await _pn_step(JOY_AXIS_LEFT_Y, -1.0, watcher, "panelnav ladder UP to WATCHER")
 	await _pn_step(JOY_AXIS_LEFT_Y, -1.0, ipdb, "panelnav UP from WATCHER returns to the descended side (IPDB)")
 	# The columns climb: same side, row to row; the top
 	# row stays under UP.
@@ -17708,7 +17898,7 @@ func _pn_legs_async() -> void:
 	await _pn_step(JOY_AXIS_LEFT_Y, -1.0, dl, "panelnav right column UP 3")
 	await _pn_step(JOY_AXIS_LEFT_Y, -1.0, dl, "panelnav top row UP stays")
 	# The tour: from the entry focus, no seating - every
-	# one of the 11 stops visited on directional steps
+	# one of the 12 stops visited on directional steps
 	# alone, BACK four steps from the door.
 	await _pn_seat(scan)
 	var visited: Array = [scan]
@@ -17719,7 +17909,9 @@ func _pn_legs_async() -> void:
 		[JOY_AXIS_LEFT_Y, 1.0, back, "tour D to BACK"],
 		[JOY_AXIS_LEFT_Y, 1.0, watcher, "tour D to WATCHER"],
 		[JOY_AXIS_LEFT_Y, 1.0, arrows, "tour D to ARROWS"],
-		[JOY_AXIS_LEFT_Y, 1.0, vrsticks, "tour D to VRSTICKS"],
+		[JOY_AXIS_LEFT_Y, 1.0, hold, "tour D to STAY IN VR (the descended side)"],
+		[JOY_AXIS_LEFT_X, -1.0, vrsticks, "tour L to VRSTICKS"],
+		[JOY_AXIS_LEFT_X, 1.0, hold, "tour R back to STAY IN VR (the climb's side is the right one)"],
 		[JOY_AXIS_LEFT_Y, -1.0, arrows, "tour U to ARROWS"],
 		[JOY_AXIS_LEFT_Y, -1.0, watcher, "tour U to WATCHER"],
 		[JOY_AXIS_LEFT_Y, -1.0, back, "tour U to BACK (descended side)"],
@@ -17732,9 +17924,263 @@ func _pn_legs_async() -> void:
 		var landed2: ClickableQuad = await _pn_step(t[0], t[1], t[2], "panelnav %s" % str(t[3]))
 		if not visited.has(landed2):
 			visited.append(landed2)
-	_pn_expect(visited.size() == 11,
-		"panelnav tour: all 11 stops visited from the entry focus (visited %d)" % visited.size())
+	_pn_expect(visited.size() == 12,
+		"panelnav tour: all 12 stops visited from the entry focus (visited %d)" % visited.size())
 	_pn_done = true
+
+
+## --pvlds-smoke-hold (FIX166): the stay-in-VR hold's
+## contract-level legs. See the _smoke_hold var for the leg
+## list. The launch road is the production one
+## (_on_launch_requested -> perform_launch -> the settle),
+## the "VPX" is a sleeper stub the runner stages as the
+## config's exe, and the return signal comes from the REAL
+## watchdog process the boot's checkin spawned - the loop
+## under test is the product's own, end to end. Both
+## settles ride the 45 s load cap (the stub shows no
+## runtime and never dies on its own), so the legs take
+## ~2 minutes by design.
+func _drive_hold_smoke() -> void:
+	match _hold_phase:
+		0:
+			if _room != null and _room.visible and _room.wall_ready:
+				_hold_wait = 0
+				_hold_phase = 1
+			else:
+				_hold_wait += 1
+				if _hold_wait > 3600:
+					_hold_fail("hold: the room never came up")
+					_hold_finish()
+		1:
+			_hold_wait += 1
+			if _hold_wait > 21600:
+				_hold_fail("hold: the legs never finished (or the hold-exit stamp was never consumed)")
+				_hold_finish()
+			elif _hold_done:
+				return ## the exit leg is armed; a healthy app leaves through its disarm within a poll or two
+			elif not _hold_started and _room != null and _room.wall_ready and _hold_wait >= 4:
+				_hold_started = true
+				_hold_legs_async()
+
+
+func _hold_expect(cond: bool, label: String) -> void:
+	if cond:
+		print("  ok - hold smoke: ", label)
+	else:
+		_hold_fail(label)
+
+
+func _hold_fail(label: String) -> void:
+	_hold_failures += 1
+	printerr("  FAIL - hold smoke: ", label)
+
+
+func _hold_finish() -> void:
+	# The failure exit only: the pass road ends by arming
+	# the hold-exit leg and letting the app leave through
+	# its own disarm (the runner reads the verdict lines).
+	if _hold_failures > 0:
+		printerr("PVLDS HOLD SMOKE: FAIL (%d)" % _hold_failures)
+		get_tree().quit(1)
+
+
+## Poll a condition once a second until it holds or the
+## budget runs out; returns the outcome.
+func _hold_wait_until(callable: Callable, budget_sec: float) -> bool:
+	var waited: float = 0.0
+	while waited < budget_sec:
+		if bool(callable.call()):
+			return true
+		await get_tree().create_timer(1.0).timeout
+		waited += 1.0
+	return bool(callable.call())
+
+
+func _hold_legs_async() -> void:
+	# The dial: the staged config carries no hold_resident
+	# key, so the default (ON) is what stands - and the
+	# contract must carry the mirror the arm writes.
+	_hold_expect(_config != null and _config.hold_resident,
+		"hold: the dial defaults ON (the staged config carries no key)")
+	var game: GameEntry = _scanner.games[0] if _scanner != null and not _scanner.games.is_empty() else null
+	_hold_expect(game != null, "hold: the fixture library has a game to launch")
+	if game == null:
+		_hold_done = true
+		_hold_finish()
+		return
+	var build: TableBuild = game.resolve_default_build(_state)
+	# -- Launch 1: the real road. --
+	_on_launch_requested(game, build)
+	_hold_expect(_launch_pending, "hold: the launch armed (the load wait stands)")
+	_hold_stub_pid = _launch_pid
+	var armed: WatchdogContract = WatchdogContract.load_from_disk()
+	_hold_expect(armed.hold_resident, "hold: the contract carries the dial's mirror (hold_resident=true)")
+	_hold_expect(armed.session_id == _launch_session_id and armed.session_state == "loading",
+		"hold: the contract stands armed for the session (state loading)")
+	# The settle rides the cap (~45 s): the stub shows no
+	# runtime and never dies.
+	var held: bool = await _hold_wait_until(func() -> bool: return _holding, 75.0)
+	_hold_expect(held, "hold: the settle held - the launcher stayed resident (no hand-off quit)")
+	_hold_expect(_holding_session_id == _launch_session_id and _launch_session_id > 0,
+		"hold: the hold belongs to the launched session")
+	_hold_first_session = _launch_session_id
+	_hold_expect(_room != null and _room.is_launch_in_wait(),
+		"hold: the room stands frozen in the load wait behind the table")
+	# The game pid is the contract's, not the launch's:
+	# FIX143's spawn returns the supervising helper's pid
+	# (the load wait's child), while the game's own pid is
+	# reported through the pid file into the contract -
+	# and the watchdog's duties aim at the contract's.
+	var live: WatchdogContract = WatchdogContract.load_from_disk()
+	_hold_stub_pid = live.game_pid
+	_hold_expect(_hold_stub_pid > 0 and OS.is_process_running(_hold_stub_pid),
+		"hold: the table (stub) is still running - the session is live, not settled-and-gone")
+	# -- The return: kill the table; the REAL watchdog
+	# signals through the contract; the room resumes. --
+	OS.kill(_hold_stub_pid)
+	var resumed: bool = await _hold_wait_until(func() -> bool: return not _holding, 30.0)
+	_hold_expect(resumed, "hold: the watchdog's return signal resumed the room (no relaunch)")
+	var after: WatchdogContract = WatchdogContract.load_from_disk()
+	_hold_expect(after.session_id == _hold_first_session and after.return_signalled_unix > 0 and after.session_state == "returned",
+		"hold: the contract shows the return (stamp standing, state returned)")
+	_hold_expect(_room != null and not _room.is_launch_in_wait(),
+		"hold: the room unfroze - the load wait is over")
+	_hold_expect(not _intentional_launch_exit,
+		"hold: the intentional-exit flag reset at the resume (a resident window close disarms again)")
+	_hold_expect(not _return_origin_deferred,
+		"hold: the return origin was consumed (no detail stood open)")
+	# -- Launch 2: a session launched from the resumed
+	# room works, and holds again. --
+	_on_launch_requested(game, build)
+	_hold_expect(_launch_pending and _launch_session_id > _hold_first_session,
+		"hold: the second launch armed under a new session")
+	_hold_stub_pid = _launch_pid
+	var held2: bool = await _hold_wait_until(func() -> bool: return _holding, 75.0)
+	_hold_expect(held2, "hold: the second settle held too")
+	# -- The exit leg: stamp the hold-exit as the
+	# watchdog's gesture watcher would during play. The
+	# app must disarm ("hold exit") and quit; the runner
+	# judges the contract + the exit code. --
+	if _hold_failures == 0:
+		print("PVLDS HOLD SMOKE: resume legs PASS - arming the hold-exit leg; the runner judges the disarm + exit")
+	else:
+		printerr("PVLDS HOLD SMOKE: resume legs FAIL (%d) - arming the hold-exit leg anyway" % _hold_failures)
+	var c: WatchdogContract = WatchdogContract.load_from_disk()
+	c.hold_exit_fired_unix = int(Time.get_unix_time_from_system())
+	c.save_to_disk()
+	_hold_done = true
+
+
+## --pvlds-smoke-bulge (FIX166): the wall bulge's
+## conviction legs. See the _smoke_bulge var for the shape.
+## One controlled rebuild under the dump seam, then the
+## dump is read back and every node's tallest standing is
+## judged against 1.4x the card height: the bulge (Chris's
+## video: one centre tile at ~2x card height for ~2-3 s
+## while the faces stream in) must appear as a named node
+## on named frames - or, once fixed, as nothing at all.
+func _drive_bulge_smoke() -> void:
+	match _bulge_phase:
+		0:
+			if _room != null and _room.visible and _room.wall_ready:
+				_bulge_wait = 0
+				_bulge_phase = 1
+			else:
+				_bulge_wait += 1
+				if _bulge_wait > 3600:
+					_bulge_fail("bulge: the room never came up")
+					_bulge_finish()
+		1:
+			if _bulge_done:
+				_bulge_finish()
+				return
+			_bulge_wait += 1
+			if _bulge_wait > 21600:
+				_bulge_fail("bulge: the legs never finished")
+				_bulge_finish()
+			elif not _bulge_started and _room != null and _room.wall_ready and _bulge_wait >= 4:
+				_bulge_started = true
+				_bulge_legs_async()
+
+
+func _bulge_expect(cond: bool, label: String) -> void:
+	if cond:
+		print("  ok - bulge smoke: ", label)
+	else:
+		_bulge_fail(label)
+
+
+func _bulge_fail(label: String) -> void:
+	_bulge_failures += 1
+	printerr("  FAIL - bulge smoke: ", label)
+
+
+func _bulge_finish() -> void:
+	if _bulge_failures == 0:
+		print("PVLDS BULGE SMOKE: PASS")
+		get_tree().quit(0)
+	else:
+		printerr("PVLDS BULGE SMOKE: FAIL (%d)" % _bulge_failures)
+		get_tree().quit(1)
+
+
+func _bulge_legs_async() -> void:
+	_bulge_expect(RoomView.debug_bulge_dump, "bulge: the dump seam stands (PVLDS_BULGE_DUMP set by the runner)")
+	# The streaming rebuild is triggered from here, once
+	# the room is up and frames flow freely: the runner's
+	# delay proxy stretches the art feed, so THIS rebuild's
+	# face fills stream in across seconds, field-style -
+	# the state the bulge lives in. (The entry rebuild's
+	# windows are in the same file, milestones and all;
+	# the bench's entry stalls frames for seconds at a
+	# time, so its per-frame ticks starve - the triggered
+	# rebuild is the one whose stream the dump can see.)
+	_room._rebuild_wall()
+	await get_tree().create_timer(5.0).timeout
+	var path: String = "user://bulge_dump.jsonl"
+	_bulge_expect(FileAccess.file_exists(path), "bulge: the dump file exists")
+	var text: String = FileAccess.get_file_as_string(path)
+	var lines: PackedStringArray = text.split("\n", false)
+	_bulge_expect(lines.size() > 100, "bulge: the dump carries records (got %d lines)" % lines.size())
+	var normal_h: float = RoomView.CARD_SIZE.y
+	var bound: float = normal_h * 1.4
+	# Per (panel, node): the tallest standing, the frames
+	# spent over the bound, and the coord it stood at.
+	var stats: Dictionary = {}
+	var frames_seen: Dictionary = {}
+	for line: String in lines:
+		var rec: Variant = JSON.parse_string(line)
+		if rec == null or not (rec is Dictionary):
+			continue
+		var d: Dictionary = rec as Dictionary
+		frames_seen[int(d.get("rebuild", 0)) * 100000 + int(d.get("frame", 0))] = true
+		var key: String = "r%d|%d|%s" % [int(d.get("rebuild", 0)), int(d.get("idx", -1)), str(d.get("node", "?"))]
+		var st: Dictionary = stats.get(key, {"max": 0.0, "over": 0, "coord": d.get("coord", []), "quad_max": 0.0}) as Dictionary
+		if d.has("h"):
+			var h: float = float(d["h"])
+			st["max"] = maxf(float(st["max"]), h)
+			if h > bound:
+				st["over"] = int(st["over"]) + 1
+		if d.has("quad_size"):
+			var qs: Array = d["quad_size"] as Array
+			if qs.size() == 2:
+				st["quad_max"] = maxf(float(st["quad_max"]), float(qs[1]))
+		stats[key] = st
+	print("  bulge census: %d frames, %d panel/node pairs, card height %.2f m, bound %.2f m" % [
+		frames_seen.size(), stats.size(), normal_h, bound])
+	var convicts: Array = []
+	for key: String in stats.keys():
+		var st: Dictionary = stats[key] as Dictionary
+		if int(st["over"]) >= 2 or float(st["quad_max"]) > bound:
+			convicts.append([key, st])
+	convicts.sort_custom(func(a: Array, b: Array) -> bool: return float((a[1] as Dictionary)["max"]) > float((b[1] as Dictionary)["max"]))
+	for cv: Array in convicts:
+		var st: Dictionary = cv[1] as Dictionary
+		printerr("  BULGE CONVICT: %s coord %s - tallest %.3f m, %d frames over the bound, quad_size.y max %.3f" % [
+			str(cv[0]), str(st["coord"]), float(st["max"]), int(st["over"]), float(st["quad_max"])])
+	_bulge_expect(convicts.is_empty(),
+		"bulge: no node stood taller than 1.4x card height across the rebuild (the bulge's law)")
+	_bulge_done = true
 
 
 ## --pvlds-smoke-detailnav (FIX164, widened): the detail

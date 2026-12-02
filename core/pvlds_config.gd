@@ -130,6 +130,23 @@ var edge_arrows: bool = false
 ## (VR STICKS SCROLL WALL: ON/OFF) and the desktop screen's
 ## session switches.
 var vr_stick_scroll: bool = true
+## FIX166: the stay-in-VR dial. ON (the default - a config
+## without the key loads ON): at the hand-off the launcher
+## STAYS RESIDENT in its room while the table plays, and
+## when the session ends the watchdog signals the return
+## through the contract and the resident room resumes -
+## the player never leaves VR and never sees a desktop
+## (the FIX165 hold test, productised; the loads consult's
+## second whale). OFF: today's behaviour byte-for-byte -
+## mark_live + quit at the settle, the watchdog relaunches
+## a fresh launcher when the table exits. The switch
+## lives on BOTH setup surfaces over this one key, like
+## vr_stick_scroll: the in-room SETUP panel (STAY IN VR)
+## and the desktop window's Advanced step (Stay in VR
+## between tables). The watchdog reads the mirror the
+## launcher stamps into the contract (hold_resident, at
+## checkin / perform_launch) - it never reads this file.
+var hold_resident: bool = true
 ## FIX131: the loading hyperspace dial. While a table loads,
 ## FIX138: the hyper_spin key (the deleted hyperspace dial's
 ## setting) is no longer read or written. A config written
@@ -254,6 +271,7 @@ func load_from_disk() -> bool:
 	pinemhi_manage_watcher = bool(d.get("pinemhi_manage_watcher", false))
 	edge_arrows = bool(d.get("edge_arrows", false))
 	vr_stick_scroll = bool(d.get("vr_stick_scroll", true))
+	hold_resident = bool(d.get("hold_resident", true))
 	screenshots_folder = str(d.get("screenshots_folder", ""))
 	update_feed_url = str(d.get("update_feed_url", ""))
 	# FIX163: the stored gait is honoured (a config written
@@ -289,6 +307,7 @@ func save_to_disk() -> bool:
 	d["pinemhi_manage_watcher"] = pinemhi_manage_watcher
 	d["edge_arrows"] = edge_arrows
 	d["vr_stick_scroll"] = vr_stick_scroll
+	d["hold_resident"] = hold_resident
 	d["screenshots_folder"] = screenshots_folder
 	d["update_feed_url"] = update_feed_url
 	if not WALL_MOTION_MODES.has(wall_motion_mode):

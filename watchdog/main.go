@@ -90,7 +90,12 @@
 //     used to leave no trace in this log at all. Logging only -
 //     nothing decides on it,
 //   - when the game dies: in "live" (the launcher already exited)
-//     relaunch it exactly once; in "loading" the launcher is still
+//     relaunch it exactly once — UNLESS the session is a
+//     stay-in-VR hold (FIX166, return_logic.go): the launcher
+//     never exited, so the return is signalled through the
+//     contract instead and the resident room resumes; a
+//     holding launcher that is itself gone still takes the
+//     relaunch. In "loading" the launcher is still
 //     resident and owns the failure, so the session is marked
 //     "failed" instead and this process never relaunches for it
 //     (if the supervising launcher itself is gone, a loading
@@ -194,6 +199,24 @@ type Contract struct {
 	// switch on the closer.
 	HoldExitEnabled   bool   `json:"hold_exit_enabled"`
 	HoldExitFiredUnix int64  `json:"hold_exit_fired_unix"`
+	// Stay-in-VR hold (FIX166; return_logic.go carries the
+	// law). HoldResident is mirrored by the launcher from
+	// its config on every check-in / launch write, like
+	// FocusHerding above; absent in older contracts, where
+	// encoding/json leaves it false — the pre-FIX166
+	// behaviour exactly (the launcher exits at the
+	// hand-off and this process relaunches it at the
+	// session's end). ReturnSignalledUnix is owned by THIS
+	// process: stamped once, in the merged write that
+	// consumes the session, when a holding session's end
+	// is signalled to the resident launcher (the game died
+	// in "live", or the closer's ladder gave up on the
+	// standing editor — the session-end judgement either
+	// way). The launcher never writes it, except to CLEAR
+	// it when a fresh session is armed — the
+	// hold_exit_fired_unix exception, verbatim.
+	HoldResident        bool  `json:"hold_resident"`
+	ReturnSignalledUnix int64 `json:"return_signalled_unix"`
 	SessionID         int    `json:"session_id"`
 	SessionState      string `json:"session_state"`
 	GameExePath       string `json:"game_exe_path"`
@@ -1060,6 +1083,17 @@ func main() {
 					logf("watchdog: session %d: VPX still open after the FrontEndControls request; sent WM_CLOSE to the editor window (posted: %v)", c.SessionID, ok)
 				case closeGiveUp:
 					logf("watchdog: session %d: VPX did not close after FrontEndControls + WM_CLOSE; leaving VPX alone", c.SessionID)
+					// FIX166: the closer's session-end
+					// judgement is final even though the
+					// editor still stands — a HOLDING
+					// launcher resumes on the judgement, not
+					// on the editor closing (return_logic.go
+					// carries the law and its recorded
+					// consequence). Not holding: the give-up
+					// stays log-only, exactly as today.
+					if decideReturnSignal(c.SessionState, c.HoldResident, launcherAlive(c, 0)) {
+						signalReturn(c, "the closer gave up on the standing editor - the session-end judgement stands")
+					}
 				}
 				// Hold-exit (HOLD-EXIT): the hold watch has
 				// fired for this session — the player held
@@ -1122,6 +1156,19 @@ func main() {
 							mc.GamePID = 0
 						}
 					})
+				} else if decideReturnSignal(c.SessionState, c.HoldResident, launcherAlive(c, 0)) {
+					// FIX166: the launcher never left — it is
+					// resident and holding for exactly this
+					// moment (return_logic.go). Signal the
+					// return through the contract instead of
+					// spawning a twin beside it; the resident
+					// room resumes in place. A resident that
+					// is NOT alive fails the decision's third
+					// conjunct and takes the relaunch below,
+					// exactly as today.
+					logf("watchdog: game process died, session %d; the launcher is resident (stay-in-VR hold)", c.SessionID)
+					signalReturn(c, "game exited")
+					continue
 				} else {
 					logf("watchdog: game process died, session %d; relaunching launcher", c.SessionID)
 					relaunch(c, "game exited")
