@@ -188,6 +188,9 @@ var _holding: bool = false ## FIX166: the launcher is holding a live table sessi
 var _holding_session_id: int = 0 ## FIX166: the contract session the hold belongs to - the return stamp is only ever read against this session (the contract's stamps are session-scoped by the arm's clear).
 var _holding_game: GameEntry = null ## FIX166: the game the held session is playing - the resume hands it to the room's end_launch_resumed.
 var _hold_poll_msec: int = 0 ## FIX166: the hold poll's throttle stamp (the watchdog ticks at 400 ms; a ~250 ms poll lags it by one tick at worst).
+var _hold_rec_file: FileAccess = null ## FIX168: the hold recorder's standing handle on the witness file - open for exactly the hold's span, every mark flushed as written, so a silent (native) death mid-hold leaves its last words on disk. While it stands, _xr_witness_log routes through it (one handle, one file offset).
+var _hold_rec_beat_msec: int = 0 ## FIX168: the hold heartbeat's throttle stamp (one beat per second of hold, from _process).
+var _hold_rec_beats: int = 0 ## FIX168: beats written this hold - the count at the witness tail bounds a death window to the second.
 var _return_origin_deferred: bool = false ## FIX166: a resume landed while the detail view stood open: the return origin's consumption waits for the detail to close (the origin seats wall focus; the detail owns the room while it stands). Cleared by the next launch, which writes its own origin.
 var _xr_witness_last_state: int = -999 ## FIX165: the XR session state the witness last logged (-999 = nothing logged yet)
 var _xr_witness_ending_seen: bool = false ## FIX165: the session_ending signal has been entered in the witness log
@@ -849,7 +852,7 @@ var _lockout_setup_fired: bool = false
 const LAUNCH_SETTLE_MSEC: int = 1500 ## table runtime up + this long = hand off
 const LAUNCH_CAP_MSEC: int = 45000 ## never hold the room hostage to a stuck load
 const LAUNCH_DEAD_GRACE_MSEC: int = 1500 ## a dead spawn pid gets this long for the watchdog's by-path window report before the launch is called failed
-const XR_WITNESS_FILE: String = "pvlds_xr_witness.log" ## FIX165: the hold test's session-state witness, in user:// beside the watchdog log. FIX166: permanent - truncated at every boot, the field's copy of the XR story (the FIX165 evidence made it the hold's first diagnostic)
+const XR_WITNESS_FILE: String = "pvlds_xr_witness.log" ## FIX165: the hold test's session-state witness, in user:// beside the watchdog log. FIX166: permanent, the field's copy of the XR story (the FIX165 evidence made it the hold's first diagnostic). FIX168: append-only across boots (the boot line is the run marker), and during a hold it carries the hold recorder's write-ahead marks
 const XR_SESSION_STATE_NAMES: Array[String] = ["UNKNOWN", "IDLE", "READY", "SYNCHRONIZED", "VISIBLE", "FOCUSED", "STOPPING", "LOSS_PENDING", "EXITING"] ## OpenXRInterface.SessionState, by value
 var _launch_pending: bool = false
 var _launch_game: GameEntry = null
@@ -1206,14 +1209,15 @@ func _ready() -> void:
 	# _hold_nc_neverquit. FIX166: a bench force-on only; the
 	# product switch is the config's hold_resident dial.
 	_hold_nc_neverquit = OS.get_environment("PVLDS_HOLD_NC") == "neverquit"
-	# FIX166: the XR session witness is a permanent seam -
-	# its file is truncated at every boot (the
-	# scroll_telemetry precedent) so a field copy always
-	# holds one run's story: boot, the session's states,
-	# the launch/settle/resume marks.
-	var witness_file: FileAccess = FileAccess.open("user://".path_join(XR_WITNESS_FILE), FileAccess.WRITE)
-	if witness_file != null:
-		witness_file.close()
+	# FIX168: the XR session witness is APPEND-ONLY across
+	# boots - the boot line below is the marker between
+	# runs, appended like every other line. (FIX166
+	# truncated the file at every boot, the
+	# scroll_telemetry precedent, so a field copy held
+	# one run's story; in the field a relaunched twin's
+	# boot then erased the dead resident's witness before
+	# it could be read - sessions 496 and 502 both lost
+	# the resident's session-state story that way.)
 	_xr_witness_log("witness open: app boot")
 	if _hold_nc_neverquit:
 		_xr_witness_log("hold seam: PVLDS_HOLD_NC=neverquit forces residency on (bench seam; the dial is the product switch)")
@@ -1735,6 +1739,17 @@ func _xr_session_exiting() -> bool:
 ## file is the field run's story, read back afterwards -
 ## it is never read by the app itself.
 func _xr_witness_log(line: String) -> void:
+	var stamped: String = "[%d] %s" % [int(Time.get_unix_time_from_system() * 1000.0), line]
+	if _hold_rec_file != null:
+		# FIX168: the hold recorder stands - write through
+		# its handle. Two handles appending to one file
+		# keep separate offsets, and this line could be
+		# overwritten by the recorder's next write at its
+		# cached offset; one handle keeps the witness one
+		# ordered story.
+		_hold_rec_file.store_line(stamped)
+		_hold_rec_file.flush()
+		return
 	var path: String = "user://".path_join(XR_WITNESS_FILE)
 	var f: FileAccess = FileAccess.open(path, FileAccess.READ_WRITE)
 	if f == null:
@@ -1742,7 +1757,7 @@ func _xr_witness_log(line: String) -> void:
 	if f == null:
 		return
 	f.seek_end()
-	f.store_line("[%d] %s" % [int(Time.get_unix_time_from_system() * 1000.0), line])
+	f.store_line(stamped)
 	f.close()
 
 
@@ -1772,7 +1787,17 @@ func _poll_xr_witness() -> void:
 	_xr_witness_last_poll_msec = now_msec
 	var state: int = -1
 	if _xr_interface != null and _xr_interface.has_method("get_session_state"):
+		# FIX168: the hold recorder's write-ahead brackets
+		# - the enter mark is flushed BEFORE the call, so
+		# a death inside the runtime call leaves the
+		# bracket open at the witness tail and names the
+		# call. (Recorder standing == a hold is being
+		# held; outside a hold there are no brackets.)
+		if _hold_rec_file != null:
+			_hold_rec_mark("xr-state enter")
 		state = int(_xr_interface.call("get_session_state"))
+		if _hold_rec_file != null:
+			_hold_rec_mark("xr-state exit state=%d" % state)
 	if state != _xr_witness_last_state:
 		var state_name: String = XR_SESSION_STATE_NAMES[state] \
 			if state >= 0 and state < XR_SESSION_STATE_NAMES.size() else "NONE"
@@ -1838,6 +1863,18 @@ func _scan_worker() -> void:
 func _process(_delta: float) -> void:
 	_poll_launch()
 	_poll_hold() ## FIX166: the stay-in-VR hold's contract watch (inert unless a session is held)
+	if _holding and _hold_rec_file != null:
+		# FIX168: the hold recorder's heartbeat - one
+		# flushed beat per second of hold. The beat is
+		# written from the main loop, so its stopping
+		# bounds a silent death to the second, and a tail
+		# that stops mid-frame with no open xr-state
+		# bracket names the render path over the call.
+		var rec_now: int = Time.get_ticks_msec()
+		if rec_now - _hold_rec_beat_msec >= 1000:
+			_hold_rec_beat_msec = rec_now
+			_hold_rec_beats += 1
+			_hold_rec_mark("beat %d" % _hold_rec_beats)
 	if _return_origin_deferred and _room != null and not _room.is_detail_open():
 		_return_origin_deferred = false
 		_apply_return_origin() ## FIX166: the held resume's origin, consumed as the detail closed (see _resume_from_hold)
@@ -3723,6 +3760,7 @@ func _settle_launch(ok: bool, reason: String) -> void:
 			_holding_session_id = _launch_session_id
 			_holding_game = game
 			_hold_poll_msec = 0
+			_hold_rec_begin() ## FIX168: the recorder stands for exactly the hold's span
 			print("PVLDS LAUNCH: HOLD (stay in VR): staying resident for the whole session; the return comes through the contract")
 		else:
 			get_tree().quit()
@@ -3779,12 +3817,71 @@ func _poll_hold() -> void:
 		_holding_game = null
 		print("PVLDS HOLD: hold-exit signal from the watchdog; exiting")
 		_xr_witness_log("MARK hold-exit: the watchdog's stamp landed during the hold; exiting through the app's Exit path")
+		_hold_rec_end("hold exit") ## FIX168: the hold is over; the recorder closes with it
 		_request_art_warm_stop()
 		_launch_service.disarm("hold exit")
 		get_tree().quit()
 		return
 	if contract.return_signalled_unix > 0:
 		_resume_from_hold()
+
+
+## FIX168: the hold recorder — write-ahead marks in the
+## witness for exactly the hold's span. Built for the
+## resident's silent death (sessions 496 and 502: the
+## godot log ends clean at the HOLD line, the watchdog
+## finds no launcher standing; the death is below the
+## scripting layer and the bench has no XR session to
+## reproduce it). One standing FileAccess on the witness
+## file; every mark is flushed as written, so the words
+## survive the death they describe. The marks:
+##  - begin/end: the hold's frame, with the session id
+##    and this process's pid;
+##  - beat <n>: a per-second heartbeat from _process -
+##    its stopping bounds the death to the second;
+##  - xr-state enter/exit: brackets around the witness
+##    poll's get_session_state call, the one runtime
+##    call the hold makes on a cadence (see
+##    _poll_xr_witness) - a tail holding an enter with
+##    no exit names that call; a tail that stops
+##    mid-beat with no open bracket names the render
+##    path instead.
+func _hold_rec_begin() -> void:
+	if _hold_rec_file != null:
+		_hold_rec_file.close()
+		_hold_rec_file = null
+	var path: String = "user://".path_join(XR_WITNESS_FILE)
+	var f: FileAccess = FileAccess.open(path, FileAccess.READ_WRITE)
+	if f == null:
+		f = FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		return
+	f.seek_end()
+	_hold_rec_file = f
+	_hold_rec_beat_msec = Time.get_ticks_msec()
+	_hold_rec_beats = 0
+	_hold_rec_mark("begin session %d (launcher pid %d)" % [_holding_session_id, OS.get_process_id()])
+
+
+## One recorder mark, flushed. Inert unless the recorder
+## stands (a hold is being held).
+func _hold_rec_mark(line: String) -> void:
+	if _hold_rec_file == null:
+		return
+	_hold_rec_file.store_line("[%d] HOLD REC %s" % [int(Time.get_unix_time_from_system() * 1000.0), line])
+	_hold_rec_file.flush()
+
+
+## The recorder's close: the end mark (with the beat
+## count, so a reader can check the tail's last beat
+## against it), then the handle closes. Called on both
+## of the hold's designed ends - resume and hold-exit.
+func _hold_rec_end(reason: String) -> void:
+	if _hold_rec_file == null:
+		return
+	_hold_rec_mark("end (%s) after %d beats" % [reason, _hold_rec_beats])
+	_hold_rec_file.close()
+	_hold_rec_file = null
 
 
 ## FIX166: the held session ended and the watchdog signalled
@@ -3810,6 +3907,7 @@ func _resume_from_hold() -> void:
 	_holding_game = null
 	_holding_session_id = 0
 	_xr_witness_log("MARK resume: session %d's return was signalled; the room resumes in place" % sid)
+	_hold_rec_end("resume") ## FIX168: the hold is over; the recorder closes with it
 	print("PVLDS HOLD: the table session ended; resuming the room in place (no relaunch, no cold boot)")
 	if _room != null and game != null:
 		_room.end_launch_resumed(game)
