@@ -183,6 +183,9 @@ var _xr_enabled: bool = false
 var _xr_tried: bool = false
 var _launch_service: LaunchService = null
 var _intentional_launch_exit: bool = false ## quitting FOR a launch must not disarm the watchdog
+var _hold_nc_neverquit: bool = false ## FIX165 HOLD TEST: PVLDS_HOLD_NC=neverquit - _settle_launch still marks the session live but SKIPS the hand-off quit, so this launcher stays resident, room up and XR session alive, for the whole session (the loads consult's Q1 experiment). Unset = today's behaviour, byte for byte.
+var _xr_witness_last_state: int = -999 ## FIX165: the XR session state the witness last logged (-999 = nothing logged yet)
+var _xr_witness_ending_seen: bool = false ## FIX165: the session_ending signal has been entered in the witness log
 # WoVP read side (the Tournament Room round): Main owns the
 # client, the identity the key resolves to, and the standing
 # boards the room renders. The key itself lives only in the
@@ -818,6 +821,8 @@ var _lockout_setup_fired: bool = false
 const LAUNCH_SETTLE_MSEC: int = 1500 ## table runtime up + this long = hand off
 const LAUNCH_CAP_MSEC: int = 45000 ## never hold the room hostage to a stuck load
 const LAUNCH_DEAD_GRACE_MSEC: int = 1500 ## a dead spawn pid gets this long for the watchdog's by-path window report before the launch is called failed
+const XR_WITNESS_FILE: String = "pvlds_xr_witness.log" ## FIX165: the hold test's session-state witness, in user:// beside the watchdog log
+const XR_SESSION_STATE_NAMES: Array[String] = ["UNKNOWN", "IDLE", "READY", "SYNCHRONIZED", "VISIBLE", "FOCUSED", "STOPPING", "LOSS_PENDING", "EXITING"] ## OpenXRInterface.SessionState, by value
 var _launch_pending: bool = false
 var _launch_game: GameEntry = null
 var _launch_pid: int = 0
@@ -1158,6 +1163,14 @@ func _ready() -> void:
 	# The pick-latency bench seam (PVLDS_BENCH): the room's
 	# fills print their phase timings + render counts.
 	RoomView.debug_bench = OS.has_environment("PVLDS_BENCH")
+	# FIX165 HOLD TEST seam (PVLDS_HOLD_NC=neverquit): the
+	# hand-off marks the session live but never quits - see
+	# _hold_nc_neverquit. An experiment switch, not a setting:
+	# the only readers are _settle_launch and the session
+	# witness (_poll_xr_witness).
+	_hold_nc_neverquit = OS.get_environment("PVLDS_HOLD_NC") == "neverquit"
+	if _hold_nc_neverquit:
+		_xr_witness_log("witness armed (PVLDS_HOLD_NC=neverquit): the hand-off quit will be skipped")
 	# The graduation's world-lock negative-control seam
 	# (PVLDS_BG_NC=drum): parents the background stack to the
 	# drum so the graduation smoke's lock leg fails by name.
@@ -1670,6 +1683,45 @@ func _xr_session_exiting() -> bool:
 	return false
 
 
+## FIX165 HOLD TEST witness: appends one line to
+## user://pvlds_xr_witness.log (beside the watchdog log),
+## stamped with the wall clock in ms. The file is the field
+## run's story, read back afterwards - it is never read by
+## the app itself.
+func _xr_witness_log(line: String) -> void:
+	var path: String = "user://".path_join(XR_WITNESS_FILE)
+	var f: FileAccess = FileAccess.open(path, FileAccess.READ_WRITE)
+	if f == null:
+		f = FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		return
+	f.seek_end()
+	f.store_line("[%d] %s" % [int(Time.get_unix_time_from_system() * 1000.0), line])
+	f.close()
+
+
+## FIX165: while the hold switch stands, poll the XR session
+## state every frame and enter every CHANGE in the witness
+## log - did the runtime move THIS session out of FOCUSED
+## when the table's own session started, and when? Cheap by
+## construction: one int compare per frame, one file append
+## per change. Inert when the switch is unset.
+func _poll_xr_witness() -> void:
+	if not _hold_nc_neverquit:
+		return
+	if _xr_session_ending and not _xr_witness_ending_seen:
+		_xr_witness_ending_seen = true
+		_xr_witness_log("signal: session_ending received")
+	var state: int = -1
+	if _xr_interface != null and _xr_interface.has_method("get_session_state"):
+		state = int(_xr_interface.call("get_session_state"))
+	if state != _xr_witness_last_state:
+		var state_name: String = XR_SESSION_STATE_NAMES[state] \
+			if state >= 0 and state < XR_SESSION_STATE_NAMES.size() else "NONE"
+		_xr_witness_log("session state -> %d (%s)" % [state, state_name])
+		_xr_witness_last_state = state
+
+
 func _seed_dummy_config() -> void:
 	_config.vpx_exe_path = PvldsConfig.DEFAULT_EXE_NAME
 	_config.launch_args_template = PvldsConfig.DEFAULT_LAUNCH_ARGS
@@ -1727,6 +1779,7 @@ func _scan_worker() -> void:
 
 func _process(_delta: float) -> void:
 	_poll_launch()
+	_poll_xr_witness()
 	if _smoke_placard:
 		_drive_placard_smoke()
 	if _smoke_decl:
@@ -3431,6 +3484,8 @@ func _on_launch_requested(game: GameEntry, build: TableBuild) -> void:
 		_launch_started_msec = Time.get_ticks_msec()
 		_launch_runtime_seen_msec = -1
 		_launch_pid_dead_msec = -1
+		if _hold_nc_neverquit:
+			_xr_witness_log("MARK launch: %s (session %d)" % [game.title, _launch_session_id])
 		# RETURN: record where this launch came from, on disk
 		# NOW - the load wait's hand-off leaves this process,
 		# and the record is what the return boot reads to land
@@ -3528,6 +3583,9 @@ func _poll_launch() -> void:
 ## The wait resolves. Success: mark the session live and exit
 ## completely - absence during play is still the design. Failure:
 ## mark it failed, put the failure on the wall, keep browsing.
+## (FIX165 HOLD TEST: with PVLDS_HOLD_NC=neverquit the success
+## path marks live and then stays - the quit alone is skipped,
+## as an experiment; see _hold_nc_neverquit.)
 func _settle_launch(ok: bool, reason: String) -> void:
 	if not _launch_pending:
 		return
@@ -3537,7 +3595,9 @@ func _settle_launch(ok: bool, reason: String) -> void:
 	var elapsed: float = float(Time.get_ticks_msec() - _launch_started_msec) / 1000.0
 	if ok:
 		_launch_service.mark_live()
-		print("PVLDS LAUNCH: hand-off complete (%s) after %.1fs; launcher exiting" % [reason, elapsed])
+		if _hold_nc_neverquit:
+			_xr_witness_log("MARK settle ok=true reason=\"%s\" after %.1fs - hand-off quit SKIPPED (hold test)" % [reason, elapsed])
+		print("PVLDS LAUNCH: hand-off complete (%s) after %.1fs; %s" % [reason, elapsed, "HOLD TEST - staying resident" if _hold_nc_neverquit else "launcher exiting"])
 		_intentional_launch_exit = true
 		_request_art_warm_stop()
 		if _smoke_verdict_pending:
@@ -3548,7 +3608,14 @@ func _settle_launch(ok: bool, reason: String) -> void:
 				get_tree().quit(1)
 				return
 			print("PVLDS LOCKOUT SMOKE: PASS - the wait stayed deaf, the window close was ignored, and the hand-off completed (%s)" % reason)
-		get_tree().quit()
+		if _hold_nc_neverquit:
+			# FIX165 HOLD TEST: the whole point - the session
+			# is live, the contract says so, and this launcher
+			# does NOT leave. It stays in its frozen begin_launch
+			# room (see STATUS.md) until closed by hand.
+			print("PVLDS LAUNCH: HOLD TEST (PVLDS_HOLD_NC=neverquit): staying resident for the whole session")
+		else:
+			get_tree().quit()
 	else:
 		# RETURN: a failed load owes no return - the record
 		# the launch wrote is cleared before it can misroute
@@ -3556,6 +3623,8 @@ func _settle_launch(ok: bool, reason: String) -> void:
 		_state.clear_return_origin()
 		_state.save_to_disk()
 		_launch_service.fail_launch()
+		if _hold_nc_neverquit:
+			_xr_witness_log("MARK settle ok=false reason=\"%s\" (launcher resident, as on any failed load)" % reason)
 		printerr("PVLDS LAUNCH: failed - ", reason)
 		if _smoke_verdict_pending:
 			printerr("PVLDS SMOKE LAUNCH: FAIL - ", reason)
