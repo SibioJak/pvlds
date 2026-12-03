@@ -57,13 +57,13 @@ type launcherExitHandle interface {
 // watch found it, where that sits against the session's
 // settle, and the code it left.
 type launcherDeath struct {
-	sessionID  int
-	pid        int
-	diedMs     int64 // the tick that found it (the log line's own clock is this moment, to the second)
-	settleMs   int64 // the first tick the session state read "live" (the launcher stamps it live at its settle); 0 = never observed
-	phase      string
-	code       uint32
-	hasCode    bool
+	sessionID int
+	pid       int
+	diedMs    int64 // the tick that found it (the log line's own clock is this moment, to the second)
+	settleMs  int64 // the first tick the session state read "live" (the launcher stamps it live at its settle); 0 = never observed
+	phase     string
+	code      uint32
+	hasCode   bool
 }
 
 // spanText phrases the death against the settle — the
