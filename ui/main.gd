@@ -202,6 +202,7 @@ var _xr_witness_ending_seen: bool = false ## FIX165: the session_ending signal h
 var _xr_witness_last_poll_msec: int = 0 ## FIX166: the witness state's read cadence (~100 ms - the transitions it exists for are coarser, and the read is not free on every bench)
 var _quit_confessed: bool = false ## FIX170: a quit road has written its "quitting: <road>" confession to the witness (see _confess_quit) - the EXIT_TREE backstop writes one only when no road did.
 var _hold_nc_stayresident: bool = false ## FIX172: PVLDS_HOLD_NC=stayresident - the hold stands IN this process (the pre-FIX172 in-VR hold whole: dark, close-ignoring, resuming in place), so the step-aside relay is convictable by its absence on the bench and the field can A/B.
+var _hold_nc_waitname: bool = false ## FIX173: PVLDS_HOLD_NC=waitname - the step-aside restarts into the wait under THIS process's own image (the pre-FIX173 road), so the waiter's rename is convictable by its absence on the bench and the field can A/B.
 var _hold_waiting: bool = false ## FIX172: this process IS the hold's waiting generation - it booted with --pvlds-hold-wait onto a standing wait record and holds the session as a plain desktop process (no XR session, no room, no scan) until _poll_hold reads the return (restart into the room), the hold-exit stamp (quit through the disarm), or the session's supersession (stand down).
 var _hold_wait_boot: bool = false ## FIX172: this process was launched with --pvlds-hold-wait (read at arg parse). The boot fork after checkin decides whether the wait record stands and the wait is real; a stale or absent record makes the boot an ordinary one.
 var _hold_wait_resolved_msec: int = 0 ## FIX172: the waiter's stand-down clock - latched when the held session is first seen resolved with neither stamp standing (the game died inside the relay gap and the watchdog relaunched someone else); the wait stands down once the reading has stood ~10 s.
@@ -209,6 +210,7 @@ var _hold_return_record: Dictionary = {} ## FIX172: the wait record as it stood 
 var _hold_return_marked: bool = false ## FIX172: the room entry has laid the "session re-opened" mark for this boot's return record (an entry can run more than once in a process; the mark is laid once).
 const HOLD_WAIT_ARG: String = "--pvlds-hold-wait" ## FIX172: the user arg the step-aside restart adds (and the return restart removes). It rides the SDL bounce's verbatim user-arg pass, so every generation of the relay carries exactly the args it was handed, plus or minus this one.
 const HOLD_WAIT_FILE: String = "pvlds_hold_wait.json" ## FIX172: the hold's wait record (user://) - written by the settling process at the settle, read by the waiting generation at its boot fork, marked consumed by the waiter at the return, cleared by the room generation at its entry. Production fields: session_id, started_unix, return_consumed. Writes merge-preserve keys production does not own (the bench smokes stash generation routing in it; production never reads those).
+const HOLD_WAIT_IMAGE_SUFFIX: String = "Wait" ## FIX173: the waiter's image name is the app image's name with this suffix on the stem (LaunchPin.exe -> LaunchPinWait.exe). The installer ships the app binary twice, byte-identical, under the two names; the derivation is name-only, so the bench binary PVLDS_linux waits as PVLDS_linuxWait and the return strips the suffix back off.
 # WoVP read side (the Tournament Room round): Main owns the
 # client, the identity the key resolves to, and the standing
 # boards the room renders. The key itself lives only in the
@@ -1254,6 +1256,7 @@ func _ready() -> void:
 	_hold_nc_staylit = OS.get_environment("PVLDS_HOLD_NC") == "staylit"
 	_hold_nc_obeyclose = OS.get_environment("PVLDS_HOLD_NC") == "obeyclose"
 	_hold_nc_stayresident = OS.get_environment("PVLDS_HOLD_NC") == "stayresident"
+	_hold_nc_waitname = OS.get_environment("PVLDS_HOLD_NC") == "waitname"
 	# FIX168: the XR session witness is APPEND-ONLY across
 	# boots - the boot line below is the marker between
 	# runs, appended like every other line. (FIX166
@@ -1272,6 +1275,8 @@ func _ready() -> void:
 		_xr_witness_log("hold seam: PVLDS_HOLD_NC=obeyclose - a window close during the hold is obeyed, the pre-FIX171 road (bench conviction seam)")
 	if _hold_nc_stayresident:
 		_xr_witness_log("hold seam: PVLDS_HOLD_NC=stayresident - the hold stands in this process (the pre-FIX172 in-VR hold; bench conviction seam for the step-aside relay)")
+	if _hold_nc_waitname:
+		_xr_witness_log("hold seam: PVLDS_HOLD_NC=waitname - the wait restarts under this process's own image (the pre-FIX173 road; bench conviction seam for the waiter's rename)")
 	# The graduation's world-lock negative-control seam
 	# (PVLDS_BG_NC=drum): parents the background stack to the
 	# drum so the graduation smoke's lock leg fails by name.
@@ -4080,16 +4085,67 @@ func _hold_wait_record_clear() -> void:
 		DirAccess.remove_absolute(path)
 
 
-## FIX172: relaunch this executable with the current
-## arguments, plus the hold-wait flag (wait_mode) or
-## without it. The arg assembly mirrors the SDL bounce's
-## (core/sdl_bootstrap.gd): the engine args this process
-## was handed, the "--" split, then the user args - so a
-## relay generation is indistinguishable from a bounce
-## generation to everything downstream, and the bounce
-## (which passes user args verbatim) carries the flag
-## through without a second hop. Returns the child pid,
-## or a non-positive value when the spawn failed.
+## FIX173: the relay's two image paths, derived from
+## this process's own. The settle restarts into the
+## WAIT image - the app binary's second shipped copy,
+## stem + "Wait" (LaunchPin.exe -> LaunchPinWait.exe) -
+## so the process standing through the table's run does
+## not carry the session owner's image name. That name
+## is the retirement sweep's key: the Silent Process
+## Exit monitor convicted VirtualDesktop.Streamer.exe
+## terminating LaunchPin.exe at the VR handover,
+## whichever generation stood under the name, settler
+## or waiter alike (session 511, 1.1.57) - while
+## LaunchPinWatchdog.exe, same folder and prefix, was
+## never touched. The wait's return restart targets the
+## MAIN image again (the suffix stripped), so the room
+## generation is an ordinary boot in every respect. The
+## waiter's own SDL bounce relaunches its own image
+## (core/sdl_bootstrap.gd reads OS.get_executable_path),
+## so the bounce stays inside the waiter image without
+## a line of its own changing. Under the waitname seam
+## both paths resolve to this process's own image - the
+## pre-FIX173 road whole.
+func _hold_wait_image_path() -> String:
+	var own: String = OS.get_executable_path()
+	if _hold_nc_waitname:
+		return own
+	var file: String = own.get_file()
+	var ext: String = file.get_extension()
+	var wait_file: String = file.get_basename() + HOLD_WAIT_IMAGE_SUFFIX
+	if ext != "":
+		wait_file += "." + ext
+	return own.get_base_dir().path_join(wait_file)
+
+
+func _hold_main_image_path() -> String:
+	var own: String = OS.get_executable_path()
+	if _hold_nc_waitname:
+		return own
+	var file: String = own.get_file()
+	var ext: String = file.get_extension()
+	var stem: String = file.get_basename()
+	if stem.ends_with(HOLD_WAIT_IMAGE_SUFFIX):
+		stem = stem.left(stem.length() - HOLD_WAIT_IMAGE_SUFFIX.length())
+	var main_file: String = stem
+	if ext != "":
+		main_file += "." + ext
+	return own.get_base_dir().path_join(main_file)
+
+
+## FIX172: relaunch with the current arguments, plus
+## the hold-wait flag (wait_mode) or without it.
+## FIX173: the target image is the relay's other half -
+## the wait image when wait_mode, the main image when
+## not (see _hold_wait_image_path). The arg assembly
+## mirrors the SDL bounce's (core/sdl_bootstrap.gd):
+## the engine args this process was handed, the "--"
+## split, then the user args - so a relay generation is
+## indistinguishable from a bounce generation to
+## everything downstream, and the bounce (which passes
+## user args verbatim) carries the flag through without
+## a second hop. Returns the child pid, or a
+## non-positive value when the spawn failed.
 func _hold_relaunch(wait_mode: bool) -> int:
 	var user_args: PackedStringArray = PackedStringArray()
 	for a: String in OS.get_cmdline_user_args():
@@ -4101,7 +4157,8 @@ func _hold_relaunch(wait_mode: bool) -> int:
 	args.append_array(OS.get_cmdline_args())
 	args.append("--")
 	args.append_array(user_args)
-	return OS.create_process(OS.get_executable_path(), args)
+	var target: String = _hold_wait_image_path() if wait_mode else _hold_main_image_path()
+	return OS.create_process(target, args)
 
 
 ## FIX172: the settle's step-aside. The wait record is
@@ -18791,6 +18848,20 @@ func _hold_wait_legs_async() -> void:
 		"hold: the contract stands live for the waited session")
 	_hold_expect(contract != null and contract.launcher_pid == OS.get_process_id(),
 		"hold: the contract's launcher pid is THIS wait (the watchdog's return decision sees the wait standing)")
+	# FIX173: the image this wait stands under is the
+	# round's whole delta, judged by name: the default
+	# road's wait carries the Wait-suffixed image (the
+	# settle's restart crossed images to reach it - a
+	# regression to the own-image road fails this leg by
+	# name); under the waitname seam the wait stands
+	# under the main image, the pre-FIX173 road whole.
+	var own_stem: String = OS.get_executable_path().get_file().get_basename()
+	if _hold_nc_waitname:
+		_hold_expect(not own_stem.ends_with(HOLD_WAIT_IMAGE_SUFFIX),
+			"hold: under the waitname seam the wait stands under the MAIN image (%s - the pre-FIX173 road)" % OS.get_executable_path().get_file())
+	else:
+		_hold_expect(own_stem.ends_with(HOLD_WAIT_IMAGE_SUFFIX),
+			"hold: the wait stands under the WAIT image (%s - the rename is the image this process runs)" % OS.get_executable_path().get_file())
 	_hold_expect(not _xr_enabled and (_xr_interface == null or not _xr_interface.is_initialized()),
 		"hold: the wait holds no VR session (stepped aside - no session stands in this process)")
 	_hold_expect(not get_viewport().use_xr,
@@ -18890,6 +18961,12 @@ func _hold_return_legs_async() -> void:
 		"hold: the return origin was consumed at the entry (no detail stood open)")
 	_hold_expect(not FileAccess.file_exists("user://".path_join(HOLD_WAIT_FILE)),
 		"hold: the wait record was cleared at the return entry (its life was one hold)")
+	# FIX173: the return generation runs under the MAIN
+	# image again - the waiter's restart stripped the
+	# suffix. A return that relaunched the waiter image
+	# fails this leg by name.
+	_hold_expect(not OS.get_executable_path().get_file().get_basename().ends_with(HOLD_WAIT_IMAGE_SUFFIX),
+		"hold: the return generation stands under the MAIN image (%s - the waiter's restart crossed back)" % OS.get_executable_path().get_file())
 	_hold_first_session = sid
 	# -- Launch 2: the relay runs again from the returned
 	# room; the second wait takes the exit road. --
