@@ -201,6 +201,14 @@ var _xr_witness_last_state: int = -999 ## FIX165: the XR session state the witne
 var _xr_witness_ending_seen: bool = false ## FIX165: the session_ending signal has been entered in the witness log
 var _xr_witness_last_poll_msec: int = 0 ## FIX166: the witness state's read cadence (~100 ms - the transitions it exists for are coarser, and the read is not free on every bench)
 var _quit_confessed: bool = false ## FIX170: a quit road has written its "quitting: <road>" confession to the witness (see _confess_quit) - the EXIT_TREE backstop writes one only when no road did.
+var _hold_nc_stayresident: bool = false ## FIX172: PVLDS_HOLD_NC=stayresident - the hold stands IN this process (the pre-FIX172 in-VR hold whole: dark, close-ignoring, resuming in place), so the step-aside relay is convictable by its absence on the bench and the field can A/B.
+var _hold_waiting: bool = false ## FIX172: this process IS the hold's waiting generation - it booted with --pvlds-hold-wait onto a standing wait record and holds the session as a plain desktop process (no XR session, no room, no scan) until _poll_hold reads the return (restart into the room), the hold-exit stamp (quit through the disarm), or the session's supersession (stand down).
+var _hold_wait_boot: bool = false ## FIX172: this process was launched with --pvlds-hold-wait (read at arg parse). The boot fork after checkin decides whether the wait record stands and the wait is real; a stale or absent record makes the boot an ordinary one.
+var _hold_wait_resolved_msec: int = 0 ## FIX172: the waiter's stand-down clock - latched when the held session is first seen resolved with neither stamp standing (the game died inside the relay gap and the watchdog relaunched someone else); the wait stands down once the reading has stood ~10 s.
+var _hold_return_record: Dictionary = {} ## FIX172: the wait record as it stood at THIS process's arg parse (empty when none stood) - the room generation of the relay routes by it (the waiter marked it consumed before restarting), and _enter_room clears the file beside the origin.
+var _hold_return_marked: bool = false ## FIX172: the room entry has laid the "session re-opened" mark for this boot's return record (an entry can run more than once in a process; the mark is laid once).
+const HOLD_WAIT_ARG: String = "--pvlds-hold-wait" ## FIX172: the user arg the step-aside restart adds (and the return restart removes). It rides the SDL bounce's verbatim user-arg pass, so every generation of the relay carries exactly the args it was handed, plus or minus this one.
+const HOLD_WAIT_FILE: String = "pvlds_hold_wait.json" ## FIX172: the hold's wait record (user://) - written by the settling process at the settle, read by the waiting generation at its boot fork, marked consumed by the waiter at the return, cleared by the room generation at its entry. Production fields: session_id, started_unix, return_consumed. Writes merge-preserve keys production does not own (the bench smokes stash generation routing in it; production never reads those).
 # WoVP read side (the Tournament Room round): Main owns the
 # client, the identity the key resolves to, and the standing
 # boards the room renders. The key itself lives only in the
@@ -1182,6 +1190,13 @@ func _ready() -> void:
 		_smoke_holdfield = true
 	if user_args.has("--pvlds-smoke-holddark"):
 		_smoke_holddark = true
+	if user_args.has(HOLD_WAIT_ARG):
+		_hold_wait_boot = true
+	# FIX172: the hold's wait record as it stands at this
+	# boot, read once here - the boot fork (after checkin)
+	# and the room entry both judge by this reading, and
+	# the hold smokes route their generations by it.
+	_hold_return_record = _hold_wait_record_read()
 	if user_args.has("--pvlds-smoke-bulge"):
 		_smoke_bulge = true
 	if user_args.has("--pvlds-smoke-detailnav"):
@@ -1238,6 +1253,7 @@ func _ready() -> void:
 	_hold_nc_neverquit = OS.get_environment("PVLDS_HOLD_NC") == "neverquit"
 	_hold_nc_staylit = OS.get_environment("PVLDS_HOLD_NC") == "staylit"
 	_hold_nc_obeyclose = OS.get_environment("PVLDS_HOLD_NC") == "obeyclose"
+	_hold_nc_stayresident = OS.get_environment("PVLDS_HOLD_NC") == "stayresident"
 	# FIX168: the XR session witness is APPEND-ONLY across
 	# boots - the boot line below is the marker between
 	# runs, appended like every other line. (FIX166
@@ -1254,6 +1270,8 @@ func _ready() -> void:
 		_xr_witness_log("hold seam: PVLDS_HOLD_NC=staylit - the hold stands lit, FIX169 darkness never engages (bench/field A/B seam)")
 	if _hold_nc_obeyclose:
 		_xr_witness_log("hold seam: PVLDS_HOLD_NC=obeyclose - a window close during the hold is obeyed, the pre-FIX171 road (bench conviction seam)")
+	if _hold_nc_stayresident:
+		_xr_witness_log("hold seam: PVLDS_HOLD_NC=stayresident - the hold stands in this process (the pre-FIX172 in-VR hold; bench conviction seam for the step-aside relay)")
 	# The graduation's world-lock negative-control seam
 	# (PVLDS_BG_NC=drum): parents the background stack to the
 	# drum so the graduation smoke's lock leg fails by name.
@@ -1566,6 +1584,19 @@ func _ready() -> void:
 	# the finished session; state restore does the rest.
 	_launch_service = LaunchService.new()
 	_launch_service.checkin(_config)
+	# FIX172: the hold's waiting generation forks here.
+	# Checkin has run - the contract now names THIS pid as
+	# the launcher, which is what lets the watchdog's
+	# return decision see the waiter standing - and if the
+	# wait record stands for a live session, this process
+	# is the desktop wait, not a room: no scan, no desk, no
+	# room entry, no XR. _stand_hold_wait returns false
+	# (and clears a stale record) when the wait is not this
+	# boot's business; the boot below is then an ordinary
+	# one, and reconciles the record instead.
+	if _hold_wait_boot and _stand_hold_wait():
+		return
+	_reconcile_hold_wait_record()
 	# The art warmer: background backglass pre-extraction so card
 	# art is warm before it is browsed to (art-speed round).
 	_art_warmer = ArtWarmer.new()
@@ -3538,6 +3569,21 @@ func _enter_room() -> void:
 	# routes this entry back to its launching surface (the
 	# record is consumed either way - see _apply_return_origin).
 	_apply_return_origin()
+	# FIX172: a room entry that is the hold relay's return
+	# boot consumes the wait record beside the origin (the
+	# record's life is one hold) and lays the re-opened
+	# mark the field protocol reads for: the session this
+	# entry opens is the held session, re-opened. Any entry
+	# clears the record file - one that outlives its hold
+	# is litter, and the boot's reconcile has already
+	# judged the live ones. (The boot's reading of the
+	# record stands in _hold_return_record for the
+	# process's life; only the file is consumed here.)
+	if not _hold_return_record.is_empty():
+		if bool(_hold_return_record.get("return_consumed", false)) and not _hold_return_marked:
+			_hold_return_marked = true
+			_xr_witness_log("MARK hold return: session re-opened - the room is back (return boot from the desktop wait; the origin is consumed above)")
+		_hold_wait_record_clear()
 	# AUTOFIND: the update segment is applied at entry -
 	# only at entry. An answer landing while the room
 	# stands waits for the next one.
@@ -3787,18 +3833,40 @@ func _settle_launch(ok: bool, reason: String) -> void:
 			print("PVLDS LOCKOUT SMOKE: PASS - the wait stayed deaf, the window close was ignored, and the hand-off completed (%s)" % reason)
 		if stay:
 			# FIX166: the session is live, the contract says
-			# so, and this launcher does NOT leave. It stays
-			# in its frozen begin_launch room; _poll_hold
-			# watches the contract for the watchdog's return
-			# signal (or a hold-exit stamp) and the room
-			# resumes in place - no relaunch, no cold boot.
+			# so, and this launcher does NOT leave - the hold
+			# stands, and _poll_hold (in whichever generation
+			# holds it) watches the contract for the
+			# watchdog's return signal or a hold-exit stamp.
 			_holding = true
 			_holding_session_id = _launch_session_id
 			_holding_game = game
 			_hold_poll_msec = 0
 			_hold_rec_begin() ## FIX168: the recorder stands for exactly the hold's span
-			_hold_go_dark() ## FIX169: the resident goes dark for the hold (no-op under the staylit seam)
-			print("PVLDS LAUNCH: HOLD (stay in VR): staying resident for the whole session; the return comes through the contract")
+			if _hold_nc_stayresident:
+				# FIX172 NC seam: the pre-FIX172 in-process
+				# hold, kept whole for bench conviction and
+				# field A/B - darkness, the close guard, the
+				# in-place resume, exactly as FIX166-171
+				# shipped them.
+				_xr_witness_log("MARK hold aside: SKIPPED (PVLDS_HOLD_NC=stayresident - the in-process hold stands for A/B)")
+				_hold_go_dark() ## FIX169: the resident goes dark for the hold (no-op under the staylit seam)
+				print("PVLDS LAUNCH: HOLD (stay in VR): staying resident for the whole session; the return comes through the contract (stayresident seam)")
+			else:
+				# FIX172: the step-aside. This process
+				# restarts into a desktop wait and exits -
+				# its VR session ends with it, so no
+				# LaunchPin session stands while the table
+				# plays for the environment to retire (the
+				# field's conviction: sessions 505/510 - a
+				# polite close at +3.0 s, an outside
+				# termination at +3.9 s when FIX171 refused
+				# it; the probe that killed the in-process
+				# session re-creation is recorded in the
+				# FIX172 dossier). _hold_step_aside falls
+				# back to the in-process hold if the
+				# restart will not spawn.
+				_hold_step_aside()
+				print("PVLDS LAUNCH: HOLD (stay in VR): stepped aside for the session; the wait holds the contract and the room returns through it")
 		else:
 			_confess_quit("hand-off quit")
 			get_tree().quit()
@@ -3849,6 +3917,11 @@ func _poll_hold() -> void:
 	_hold_poll_msec = now
 	var contract: WatchdogContract = WatchdogContract.load_from_disk()
 	if contract.session_id != _holding_session_id:
+		if _hold_waiting:
+			# FIX172: the contract moved to another
+			# session under the wait - this wait's
+			# session is gone; stand down.
+			_hold_wait_stand_down("the contract moved to session %d" % contract.session_id)
 		return
 	if contract.hold_exit_fired_unix > 0:
 		_holding = false
@@ -3862,7 +3935,37 @@ func _poll_hold() -> void:
 		get_tree().quit()
 		return
 	if contract.return_signalled_unix > 0:
-		_resume_from_hold()
+		if _hold_waiting:
+			# FIX172: the return is the wait's whole
+			# purpose - restart into the room. The
+			# watchdog signalled only because a launcher
+			# pid stood alive; judge that the pid is THIS
+			# waiter's (its checkin re-stamped it). A pid
+			# that is no longer ours means another boot
+			# checked in over the wait and owns the
+			# return - stand down and let it.
+			if contract.launcher_pid == OS.get_process_id():
+				_hold_return_from_wait()
+			else:
+				_hold_wait_stand_down("the return was signalled but the contract's launcher pid (%d) is another boot's - it owns the return" % contract.launcher_pid)
+		else:
+			_resume_from_hold()
+		return
+	if _hold_waiting:
+		# FIX172: the wait's stand-down watch. The held
+		# session resolved with neither stamp standing
+		# against it (the game died inside the relay gap
+		# and the watchdog relaunched someone else, whose
+		# checkin consumed the session): give the reading
+		# ~10 s to prove itself a transition, then stand
+		# down - the wait holds nothing any more.
+		if contract.session_state != "live":
+			if _hold_wait_resolved_msec == 0:
+				_hold_wait_resolved_msec = now
+			elif now - _hold_wait_resolved_msec > 10000:
+				_hold_wait_stand_down("session %d resolved without its return reaching the wait (state %s)" % [_holding_session_id, contract.session_state])
+		else:
+			_hold_wait_resolved_msec = 0
 
 
 ## FIX168: the hold recorder — write-ahead marks in the
@@ -3921,6 +4024,228 @@ func _hold_rec_end(reason: String) -> void:
 	_hold_rec_mark("end (%s) after %d beats" % [reason, _hold_rec_beats])
 	_hold_rec_file.close()
 	_hold_rec_file = null
+
+
+## FIX172: the hold's wait record - the step-aside
+## relay's baton. The settling process writes it at the
+## settle (session id, start, unconsumed); the waiting
+## generation reads it at its boot fork and holds by it;
+## at the return the waiter marks it consumed before
+## restarting, and the room generation clears the file at
+## its entry, beside the return origin. Writes
+## merge-preserve keys production does not own (the
+## bench smokes stash generation routing in the same
+## file; production never reads those keys, and they die
+## with the file at the room entry's clear).
+func _hold_wait_record_read() -> Dictionary:
+	var path: String = "user://".path_join(HOLD_WAIT_FILE)
+	if not FileAccess.file_exists(path):
+		return {}
+	var f: FileAccess = FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return {}
+	var parsed: Variant = JSON.parse_string(f.get_as_text())
+	f.close()
+	if typeof(parsed) == TYPE_DICTIONARY:
+		return parsed
+	return {}
+
+
+func _hold_wait_record_store(rec: Dictionary) -> void:
+	var path: String = "user://".path_join(HOLD_WAIT_FILE)
+	var f: FileAccess = FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_string(JSON.stringify(rec))
+	f.close()
+
+
+## Merge-write the record's production fields (a fresh
+## hold's record: this session, now, unconsumed).
+func _hold_wait_record_write(session_id: int) -> void:
+	var rec: Dictionary = _hold_wait_record_read()
+	rec["session_id"] = session_id
+	rec["started_unix"] = int(Time.get_unix_time_from_system())
+	rec["return_consumed"] = false
+	_hold_wait_record_store(rec)
+
+
+func _hold_wait_record_clear() -> void:
+	var path: String = "user://".path_join(HOLD_WAIT_FILE)
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+
+
+## FIX172: relaunch this executable with the current
+## arguments, plus the hold-wait flag (wait_mode) or
+## without it. The arg assembly mirrors the SDL bounce's
+## (core/sdl_bootstrap.gd): the engine args this process
+## was handed, the "--" split, then the user args - so a
+## relay generation is indistinguishable from a bounce
+## generation to everything downstream, and the bounce
+## (which passes user args verbatim) carries the flag
+## through without a second hop. Returns the child pid,
+## or a non-positive value when the spawn failed.
+func _hold_relaunch(wait_mode: bool) -> int:
+	var user_args: PackedStringArray = PackedStringArray()
+	for a: String in OS.get_cmdline_user_args():
+		if a != HOLD_WAIT_ARG:
+			user_args.append(a)
+	if wait_mode:
+		user_args.append(HOLD_WAIT_ARG)
+	var args: PackedStringArray = PackedStringArray()
+	args.append_array(OS.get_cmdline_args())
+	args.append("--")
+	args.append_array(user_args)
+	return OS.create_process(OS.get_executable_path(), args)
+
+
+## FIX172: the settle's step-aside. The wait record is
+## written first (the wait generation reads it at its
+## boot, moments from now), the marks are laid, and this
+## process restarts into the wait and exits - its
+## OpenXR session ends with it, which is the design's
+## whole point: while the table plays, NO LaunchPin VR
+## session stands for the environment to retire. If the
+## restart will not spawn, the record is cleared again
+## and the hold falls back to standing in this process
+## (the pre-FIX172 road: dark, close-ignoring, resuming
+## in place) rather than strand the session with no
+## holder at all.
+func _hold_step_aside() -> void:
+	_hold_wait_record_write(_holding_session_id)
+	_hold_rec_mark("stepped aside - restarting into the desktop wait (this process's VR session ends with it; the wait holds no session)")
+	_xr_witness_log("MARK hold aside: session ended - stepped aside (restarting into a desktop wait; no LaunchPin VR session stands while the table plays)")
+	var pid: int = _hold_relaunch(true)
+	if pid > 0:
+		print("PVLDS HOLD ASIDE: stepped aside - the wait generation is pid ", pid, "; this process exits and its VR session ends with it")
+		_confess_quit("hold step-aside restart")
+		get_tree().quit()
+		return
+	_hold_wait_record_clear()
+	_xr_witness_log("MARK hold aside: FAILED (the wait generation would not spawn) - holding in place on the pre-FIX172 road")
+	printerr("PVLDS HOLD ASIDE: the wait generation would not spawn; holding in place")
+	_hold_go_dark()
+
+
+## FIX172: the waiting generation's stand (the _ready
+## fork, after checkin). The record must name a session
+## the contract still holds live; anything else is a
+## stale record (the session resolved while no waiter
+## stood - a crash between the settle and the wait's
+## boot is the road here) and the boot is an ordinary
+## one. A standing wait holds exactly what the in-VR
+## hold held - the contract poll (_poll_hold) and the
+## recorder's heartbeat (both ride _holding + the
+## recorder handle, which stand below) - plus FIX169's
+## darkness over its own desktop window, and nothing
+## else: no scan, no room, no XR session (this process
+## never calls _ensure_xr, so the witness's session poll
+## stands down with no session to read).
+func _stand_hold_wait() -> bool:
+	var rec: Dictionary = _hold_wait_record_read()
+	if rec.is_empty():
+		return false
+	var sid: int = int(rec.get("session_id", 0))
+	var contract: WatchdogContract = WatchdogContract.load_from_disk()
+	if sid <= 0 or contract == null or contract.session_id != sid or contract.session_state != "live":
+		_hold_wait_record_clear()
+		_xr_witness_log("MARK hold aside: a wait record stood for session %d but the contract has moved on - cleared; this boot is an ordinary one" % sid)
+		return false
+	_holding = true
+	_holding_session_id = sid
+	_holding_game = null
+	_hold_waiting = true
+	_hold_poll_msec = 0
+	_hold_rec_begin()
+	_hold_rec_mark("the wait stands (launcher pid %d) - no VR session in this process" % OS.get_process_id())
+	_xr_witness_log("MARK hold aside: waiting as a desktop process for session %d (no VR session stands here; the contract poll and the recorder heartbeat stand)" % sid)
+	_hold_go_dark()
+	print("PVLDS HOLD ASIDE: standing the desktop wait for session ", sid)
+	return true
+
+
+## FIX172: a non-wait boot reconciles a standing wait
+## record. A consumed one is a return boot's baton - it
+## stands for the room entry to clear beside the origin.
+## An unconsumed one whose session the contract no
+## longer holds live is stale (its waiter died or never
+## stood) and is cleared here, so no later boot can
+## mistake it for a live wait. An unconsumed one for a
+## live session is left alone: a waiter may still stand
+## on it, and this boot's checkin has already re-pointed
+## the contract's launcher pid at itself - the waiter's
+## own return road judges that (see _hold_return_from_wait).
+func _reconcile_hold_wait_record() -> void:
+	if _hold_return_record.is_empty():
+		return
+	if bool(_hold_return_record.get("return_consumed", false)):
+		return
+	var sid: int = int(_hold_return_record.get("session_id", 0))
+	var contract: WatchdogContract = WatchdogContract.load_from_disk()
+	if contract == null or contract.session_id != sid or contract.session_state != "live":
+		_hold_wait_record_clear()
+		_xr_witness_log("MARK hold aside: a stale wait record (session %d) was cleared at this boot" % sid)
+
+
+## FIX172: the wait's return. The watchdog signalled
+## (the contract's return stamp stands against the held
+## session, and this waiter's pid is the contract's
+## launcher pid - judged by the caller in _poll_hold).
+## The record is marked consumed first (the room
+## generation clears it at its entry, beside the origin
+## it consumes there), the recorder span closes as a
+## resume, and this process restarts WITHOUT the wait
+## flag into an ordinary boot: that boot enters the room
+## as a return boot and opens the VR session there - the
+## resume this relay gives is the cold-boot return,
+## composed of parts the field has already passed. If
+## the restart will not spawn, this process falls back
+## to entering the room itself (a scan stands between it
+## and the room - it never scanned - but the return
+## still lands in place rather than not at all).
+func _hold_return_from_wait() -> void:
+	var sid: int = _holding_session_id
+	_holding = false
+	_hold_waiting = false
+	_holding_game = null
+	_holding_session_id = 0
+	var rec: Dictionary = _hold_wait_record_read()
+	rec["return_consumed"] = true
+	_hold_wait_record_store(rec)
+	_xr_witness_log("MARK hold return: session %d's return was signalled to the wait; restarting into the room" % sid)
+	_hold_rec_end("resume")
+	var pid: int = _hold_relaunch(false)
+	if pid > 0:
+		print("PVLDS HOLD ASIDE: the return landed - the room generation is pid ", pid, "; the wait exits")
+		_confess_quit("hold return restart")
+		get_tree().quit()
+		return
+	_xr_witness_log("MARK hold return: the room restart would not spawn - the wait enters the room itself (the return lands in place, behind a scan)")
+	printerr("PVLDS HOLD ASIDE: the room restart would not spawn; the wait enters the room itself")
+	_hold_relight()
+	_enter_room()
+
+
+## FIX172: the wait's stand-down. The held session
+## resolved without its return reaching this wait - the
+## game died inside the settle-to-wait relay gap, or
+## another launcher checked in over the wait and owns
+## the session now. The contract is not this process's
+## to disarm (whoever owns the session owns it), the
+## record is cleared, and the wait simply leaves: the
+## return, if one is owed, belongs to the boot that owns
+## the session.
+func _hold_wait_stand_down(reason: String) -> void:
+	_holding = false
+	_hold_waiting = false
+	_holding_game = null
+	_holding_session_id = 0
+	_xr_witness_log("MARK hold aside: the wait stands down - %s" % reason)
+	_hold_rec_end("superseded")
+	_hold_wait_record_clear()
+	_confess_quit("hold wait superseded")
+	get_tree().quit()
 
 
 ## FIX169: the dark resident. The FIX168 recorder convicted
@@ -5180,7 +5505,12 @@ func _request_art_warm_stop() -> void:
 ## the note beside it), hold exit (both consumers,
 ## _poll_launch and _poll_hold), the dial-off hand-off
 ## quit (_settle_launch), the shot-launch dev hook
-## (_poll_shot_launch). NOT confessed, by construction: the
+## (_poll_shot_launch). FIX172 adds the relay's three
+## roads: the settle's step-aside restart, the wait's
+## return restart, and the wait's stand-down (superseded)
+## - each confessed by name like every other road, so a
+## relay generation's exit is never mistaken for a death.
+## NOT confessed, by construction: the
 ## bootstrap's gen-1 quit in _ready (it precedes the witness
 ## opening; that generation never holds a session and never
 ## carries the contract's pid), and the bench smoke drivers'
@@ -5216,7 +5546,12 @@ func _on_exit_requested() -> void:
 ## watchdog's death watch read the exit a clean 0xFFFFFFFF,
 ## and the session had stood FOCUSED on every poll - the
 ## resident was healthy and obeyed a close it should never
-## have answered). The hold's real exits never travel this
+## have answered). FIX172: the hold's waiting generation
+## stands under the same guard - _holding stands in the
+## wait, so a close delivered to the waiter's window is
+## ignored by this same branch; the wait's designed exits
+## are the stamps and the external kill, never a close.
+## The hold's real exits never travel this
 ## road (return signal, hold-exit stamp, external kill), so
 ## a close landing while a hold stands - the resume span
 ## included - is written to the witness and ignored.
@@ -18242,6 +18577,14 @@ func _pn_legs_async() -> void:
 ## runtime and never dies on its own), so the legs take
 ## ~2 minutes by design.
 func _drive_hold_smoke() -> void:
+	if _hold_waiting:
+		# FIX172: this process is the relay's WAIT
+		# generation - no room ever comes up here; the
+		# wait legs run from the stand itself.
+		if not _hold_started:
+			_hold_started = true
+			_hold_wait_legs_async()
+		return
 	match _hold_phase:
 		0:
 			if _room != null and _room.visible and _room.wall_ready:
@@ -18261,7 +18604,10 @@ func _drive_hold_smoke() -> void:
 				return ## the exit leg is armed; a healthy app leaves through its disarm within a poll or two
 			elif not _hold_started and _room != null and _room.wall_ready and _hold_wait >= 4:
 				_hold_started = true
-				_hold_legs_async()
+				if _hold_return_gen():
+					_hold_return_legs_async()
+				else:
+					_hold_legs_async()
 
 
 func _hold_expect(cond: bool, label: String) -> void:
@@ -18312,7 +18658,237 @@ func _hold_wait_until(callable: Callable, budget_sec: float) -> bool:
 	return bool(callable.call())
 
 
+## FIX172: is this process the relay's RETURN generation?
+## (Its boot record stood consumed - the waiter marked it
+## before restarting into this boot.)
+func _hold_return_gen() -> bool:
+	return not _hold_return_record.is_empty() and bool(_hold_return_record.get("return_consumed", false))
+
+
+## FIX172: the hold smoke's generation routing file
+## (smoke-owned; production never reads it): the return
+## generation writes "exit" before its second launch, so
+## the second wait arms the hold-exit road instead of the
+## return road.
+func _hold_smoke_stage() -> String:
+	var path: String = "user://hold_smoke_stage.txt"
+	if not FileAccess.file_exists(path):
+		return ""
+	var f: FileAccess = FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return ""
+	var t: String = f.get_as_text().strip_edges()
+	f.close()
+	return t
+
+
+func _hold_smoke_set_stage(stage: String) -> void:
+	var f: FileAccess = FileAccess.open("user://hold_smoke_stage.txt", FileAccess.WRITE)
+	if f != null:
+		f.store_string(stage)
+		f.close()
+
+
+## FIX172 shape (b): this process is the SETTLE
+## generation. Its legs are the pre-settle ones; at the
+## settle it steps aside and exits, and the story is
+## carried by the wait generation's legs, the return
+## generation's legs, and the runner's file judgements.
+## Under PVLDS_HOLD_NC=stayresident the pre-FIX172
+## in-process legs run instead (the whole FIX166-171
+## story, in _hold_legs_inprocess_async).
 func _hold_legs_async() -> void:
+	if _hold_nc_stayresident:
+		_hold_legs_inprocess_async()
+		return
+	# The dial: the staged config carries no hold_resident
+	# key, so the default (ON) is what stands - and the
+	# contract must carry the mirror the arm writes.
+	_hold_expect(_config != null and _config.hold_resident,
+		"hold: the dial defaults ON (the staged config carries no key)")
+	var game: GameEntry = _scanner.games[0] if _scanner != null and not _scanner.games.is_empty() else null
+	_hold_expect(game != null, "hold: the fixture library has a game to launch")
+	if game == null:
+		_hold_done = true
+		_hold_finish()
+		return
+	var build: TableBuild = game.resolve_default_build(_state)
+	# -- Launch 1: the real road. --
+	_on_launch_requested(game, build)
+	_hold_expect(_launch_pending, "hold: the launch armed (the load wait stands)")
+	_hold_stub_pid = _launch_pid
+	var armed: WatchdogContract = WatchdogContract.load_from_disk()
+	_hold_expect(armed.hold_resident, "hold: the contract carries the dial's mirror (hold_resident=true)")
+	_hold_expect(armed.session_id == _launch_session_id and armed.session_state == "loading",
+		"hold: the contract stands armed for the session (state loading)")
+	_hold_first_session = _launch_session_id
+	# The settle rides the cap (~45 s): the stub shows no
+	# runtime and never dies. At the settle this process
+	# steps aside and exits, so on the pass road the await
+	# below never returns - the process is gone. If it
+	# DOES return, judge what the witness says happened.
+	var held: bool = await _hold_wait_until(func() -> bool: return _holding, 75.0)
+	_hold_expect(held, "hold: the settle held - the launcher stepped aside (no hand-off quit)")
+	var wit: String = _hold_witness_text()
+	if wit.contains("session ended - stepped aside"):
+		if _hold_failures == 0:
+			print("PVLDS HOLD SMOKE: settle-generation legs PASS - the relay carries the story from here (the wait and return generations judge the rest)")
+		_hold_done = true
+		return
+	if wit.contains("MARK hold aside: FAILED"):
+		_hold_fail("hold: the step-aside fell back to the in-process hold (the wait generation would not spawn)")
+	elif held:
+		_hold_fail("hold: the settle held but no step-aside stands in the witness - the relay did not run")
+	_hold_done = true
+	_hold_finish()
+
+
+## FIX172: the hold smoke's WAIT generation legs. This
+## process booted with --pvlds-hold-wait onto the settle
+## generation's record and stands as the desktop wait:
+## no VR session, no room - the contract poll and the
+## recorder's heartbeat only. The legs judge the wait's
+## own facts, then end the table (or obey the close,
+## under the seam) and let _poll_hold's return road
+## restart into the room - the return generation judges
+## the resume. The second cycle's wait takes the exit
+## road instead (the stage file says so).
+func _hold_wait_legs_async() -> void:
+	_hold_expect(_hold_waiting and _holding, "hold: the wait generation stands in the wait (booted onto the record, holding the session)")
+	var rec: Dictionary = _hold_wait_record_read()
+	_hold_expect(int(rec.get("session_id", 0)) == _holding_session_id and _holding_session_id > 0,
+		"hold: the wait record names the held session (%d)" % _holding_session_id)
+	var contract: WatchdogContract = WatchdogContract.load_from_disk()
+	_hold_expect(contract != null and contract.session_id == _holding_session_id and contract.session_state == "live",
+		"hold: the contract stands live for the waited session")
+	_hold_expect(contract != null and contract.launcher_pid == OS.get_process_id(),
+		"hold: the contract's launcher pid is THIS wait (the watchdog's return decision sees the wait standing)")
+	_hold_expect(not _xr_enabled and (_xr_interface == null or not _xr_interface.is_initialized()),
+		"hold: the wait holds no VR session (stepped aside - no session stands in this process)")
+	_hold_expect(not get_viewport().use_xr,
+		"hold: the wait's viewport is not an XR viewport")
+	var wit: String = _hold_witness_text()
+	_hold_expect(wit.contains("session ended - stepped aside"),
+		"hold: the witness carries the settle generation's aside mark")
+	_hold_expect(wit.contains("waiting as a desktop process"),
+		"hold: the witness carries the wait's own stand mark")
+	# The heartbeat stands in the wait (the recorder's
+	# handle and _holding both stand; _process writes the
+	# beats exactly as in the in-VR hold).
+	var beats0: int = _hold_rec_beats
+	var beats_ok: bool = await _hold_wait_until(func() -> bool: return _hold_rec_beats > beats0 + 1, 10.0)
+	_hold_expect(beats_ok, "hold: the recorder's beats advance in the wait (the heartbeat stands without a session)")
+	# FIX171 in the wait: a window close is ignored here
+	# too (the guard reads _holding, which stands in the
+	# wait). Under the obeyclose seam the close is obeyed
+	# instead: the wait leaves by the confessed
+	# window-close road inside the call below, and the
+	# RUNNER judges the death - the legs past this point
+	# never run in that mode.
+	if _hold_nc_obeyclose:
+		print("PVLDS HOLD SMOKE: obeyclose legs - delivering a window close during the wait; the runner judges the confessed death")
+		_hold_done = true
+		_notification(NOTIFICATION_WM_CLOSE_REQUEST)
+		return
+	var beats_before_close: int = _hold_rec_beats
+	_notification(NOTIFICATION_WM_CLOSE_REQUEST)
+	_hold_expect(_holding and _hold_waiting,
+		"hold: the window close during the wait did not end it (the wait stands)")
+	_hold_expect(_hold_witness_text().contains("close received during hold - ignored"),
+		"hold: the witness carries the ignored line for the wait's close")
+	var beats_past_close: bool = await _hold_wait_until(func() -> bool: return _hold_rec_beats > beats_before_close, 10.0)
+	_hold_expect(beats_past_close,
+		"hold: the beats continued past the wait's ignored close")
+	# The exit-road wait (the second cycle) stamps the
+	# hold-exit instead of ending the table: the wait must
+	# disarm ("hold exit") and quit; the runner judges the
+	# final contract.
+	if _hold_smoke_stage() == "exit":
+		if _hold_failures == 0:
+			print("PVLDS HOLD SMOKE: wait legs PASS (exit road) - arming the hold-exit leg; the runner judges the disarm + the final contract")
+		else:
+			printerr("PVLDS HOLD SMOKE: wait legs FAIL (%d) (exit road) - arming the hold-exit leg anyway" % _hold_failures)
+		var c: WatchdogContract = WatchdogContract.load_from_disk()
+		c.hold_exit_fired_unix = int(Time.get_unix_time_from_system())
+		c.save_to_disk()
+		_hold_done = true
+		return
+	# -- The return: kill the table; the REAL watchdog
+	# signals through the contract; _poll_hold's wait road
+	# restarts into the room (this process exits inside
+	# that road, so the legs past the kill never run on
+	# the pass road). --
+	var live: WatchdogContract = WatchdogContract.load_from_disk()
+	_hold_stub_pid = live.game_pid
+	_hold_expect(_hold_stub_pid > 0 and DirAccess.dir_exists_absolute("/proc/%d" % _hold_stub_pid),
+		"hold: the table (stub) is still running under the wait - the session is live")
+	if _hold_failures == 0:
+		print("PVLDS HOLD SMOKE: wait legs PASS - ending the table; the return generation judges the resume")
+	else:
+		printerr("PVLDS HOLD SMOKE: wait legs FAIL (%d) - ending the table anyway" % _hold_failures)
+		_hold_done = true
+		_hold_finish()
+		return
+	_hold_done = true
+	OS.kill(_hold_stub_pid)
+
+
+## FIX172: the hold smoke's RETURN generation legs. This
+## process is the wait's restart: an ordinary boot that
+## entered the room as a return boot. The legs judge the
+## return's facts, then launch the second session - whose
+## wait takes the exit road (the stage file says so) and
+## whose disarm the runner judges.
+func _hold_return_legs_async() -> void:
+	var sid: int = int(_hold_return_record.get("session_id", 0))
+	_hold_expect(sid > 0, "hold: the return generation carries the waited session's record (%d)" % sid)
+	var contract: WatchdogContract = WatchdogContract.load_from_disk()
+	_hold_expect(contract != null and contract.session_id == sid and contract.return_signalled_unix > 0 and contract.session_state == "returned",
+		"hold: the contract shows the return (stamp standing, state returned)")
+	_hold_expect(_hold_witness_text().contains("session re-opened"),
+		"hold: the witness carries the re-opened mark (the room generation opened the session again)")
+	_hold_expect(_room != null and not _room.is_launch_in_wait(),
+		"hold: the room stands unfrozen - the load wait is over")
+	_hold_expect(not _intentional_launch_exit,
+		"hold: the intentional-exit flag stands reset in the return generation (a browsing close disarms)")
+	_hold_expect(not _return_origin_deferred,
+		"hold: the return origin was consumed at the entry (no detail stood open)")
+	_hold_expect(not FileAccess.file_exists("user://".path_join(HOLD_WAIT_FILE)),
+		"hold: the wait record was cleared at the return entry (its life was one hold)")
+	_hold_first_session = sid
+	# -- Launch 2: the relay runs again from the returned
+	# room; the second wait takes the exit road. --
+	var game: GameEntry = _scanner.games[0] if _scanner != null and not _scanner.games.is_empty() else null
+	_hold_expect(game != null, "hold: the fixture library has a game to launch")
+	if game == null:
+		_hold_done = true
+		_hold_finish()
+		return
+	_hold_smoke_set_stage("exit")
+	var asides_before: int = _hold_witness_text().count("session ended - stepped aside")
+	_on_launch_requested(game, game.resolve_default_build(_state))
+	_hold_expect(_launch_pending and _launch_session_id > sid,
+		"hold: the second launch armed under a new session (%d after %d)" % [_launch_session_id, sid])
+	if _hold_failures == 0:
+		print("PVLDS HOLD SMOKE: return-generation legs PASS - the second settle relays; the second wait arms the hold-exit leg and the runner judges")
+	else:
+		printerr("PVLDS HOLD SMOKE: return-generation legs FAIL (%d) - the second settle relays anyway" % _hold_failures)
+	_hold_done = true
+	# The settle steps this process aside like the first;
+	# the await returns only on a road that did not relay.
+	var held2: bool = await _hold_wait_until(func() -> bool: return _holding, 75.0)
+	if _hold_witness_text().count("session ended - stepped aside") > asides_before:
+		return
+	_hold_expect(held2, "hold: the second settle held")
+	_hold_fail("hold: the second settle did not relay (no new aside mark in the witness)")
+	_hold_finish()
+
+
+## The pre-FIX172 in-process legs (FIX166-171's story
+## whole), kept as the stayresident seam's bench road:
+## ride the settle in THIS process, deliver the close,
+## resume in place, re-arm, exit through the stamp.
+func _hold_legs_inprocess_async() -> void:
 	# The dial: the staged config carries no hold_resident
 	# key, so the default (ON) is what stands - and the
 	# contract must carry the mirror the arm writes.
@@ -18423,6 +18999,13 @@ func _hold_legs_async() -> void:
 ## bounce forced in; with the staged dial OFF it runs the
 ## control instead and judges the watchdog's refusal line.
 func _drive_holdfield_smoke() -> void:
+	if _hold_waiting:
+		# FIX172: the relay's WAIT generation - the wait
+		# legs run from the stand itself.
+		if not _hf_started:
+			_hf_started = true
+			_hf_wait_legs_async()
+		return
 	match _hf_phase:
 		0:
 			if _room != null and _room.visible and _room.wall_ready:
@@ -18442,7 +19025,10 @@ func _drive_holdfield_smoke() -> void:
 				_hf_finish()
 			elif not _hf_started and _room != null and _room.wall_ready and _hf_wait >= 4:
 				_hf_started = true
-				_hf_legs_async()
+				if _hold_return_gen():
+					_hf_return_legs_async()
+				else:
+					_hf_legs_async()
 
 
 func _hf_expect(cond: bool, label: String) -> void:
@@ -18512,46 +19098,121 @@ func _hf_legs_async() -> void:
 	_hf_expect(armed != null and armed.hold_resident,
 		"holdfield: the armed contract mirrors the dial ON")
 	_hf_first_session = _launch_session_id
-	# -- ride to the settle: the launcher must HOLD. --
+	# -- ride to the settle: FIX172's relay ends this
+	# process there (the step-aside), so the legs past the
+	# settle live in the wait and return generations. The
+	# table ends ON ITS OWN in this arrangement (the
+	# runner's stub is a plain timed sleeper and no
+	# launcher process ever kills it - the closer's death
+	# shape); the wait holds through it, and the return
+	# generation judges the resume. --
 	var held_hf: bool = await _hold_wait_until(func() -> bool: return _holding, 75.0)
-	_hf_expect(held_hf, "holdfield: the settle held the launcher resident (no hand-off quit)")
-	_hf_expect(_room != null and _room.is_launch_in_wait(),
-		"holdfield: the room stands frozen in the load wait behind the table")
-	# -- the table ends ON ITS OWN: the runner's stub is a
-	# plain timed sleeper and this process never kills it
-	# (the closer's death shape - after CLOSE_APP the real
-	# VPX closes itself, and the gate reads only the
-	# death). The watchdog's signal must resume the room. --
-	var resumed_hf: bool = await _hold_wait_until(func() -> bool: return not _holding, 240.0)
-	_hf_expect(resumed_hf,
-		"holdfield: the table ended on its own (no kill from this process) and the watchdog's signal resumed the room")
-	var after: WatchdogContract = WatchdogContract.load_from_disk()
-	_hf_expect(after != null and after.session_id == _hf_first_session and after.return_signalled_unix > 0 and after.session_state == "returned",
-		"holdfield: the contract carries the return (session %d, state %s, stamp %d)" % [_hf_first_session, after.session_state if after != null else "none", after.return_signalled_unix if after != null else -1])
-	_hf_expect(_room != null and not _room.is_launch_in_wait(),
-		"holdfield: the room stands unfrozen after the resume")
-	_hf_expect(not _intentional_launch_exit,
-		"holdfield: the intentional-exit flag reset at the resume")
-	# -- second launch: the hold re-arms in the field
-	# arrangement too. --
-	_on_launch_requested(game, game.resolve_default_build(_state))
-	_hf_expect(_launch_pending and _launch_session_id > _hf_first_session,
-		"holdfield: the second launch armed a fresh session (%d after %d)" % [_launch_session_id, _hf_first_session])
-	var held2_hf: bool = await _hold_wait_until(func() -> bool: return _holding, 75.0)
-	_hf_expect(held2_hf, "holdfield: the second settle held too")
-	# -- the exit leg: stamp the hold-exit as the
-	# watchdog's gesture watcher would during play. The
-	# app must disarm ("hold exit") and quit; the runner
-	# judges the contract, the exit, and the watchdog log
-	# (signalled, never relaunched). --
-	if _hf_failures == 0:
-		print("PVLDS HOLDFIELD SMOKE: field-arrangement legs PASS - arming the hold-exit leg; the runner judges the disarm + exit + watchdog log")
-	else:
-		printerr("PVLDS HOLDFIELD SMOKE: field-arrangement legs FAIL (%d) - arming the hold-exit leg anyway" % _hf_failures)
-	var c: WatchdogContract = WatchdogContract.load_from_disk()
-	c.hold_exit_fired_unix = int(Time.get_unix_time_from_system())
-	c.save_to_disk()
+	_hf_expect(held_hf, "holdfield: the settle held the launcher (it steps aside, no hand-off quit)")
+	if _hold_witness_text().contains("session ended - stepped aside"):
+		if _hf_failures == 0:
+			print("PVLDS HOLDFIELD SMOKE: settle-generation legs PASS - the relay carries the story (the wait + return generations judge the rest)")
+		_hf_done = true
+		return
+	_hf_fail("holdfield: the settle did not step aside (no aside mark in the witness)")
 	_hf_done = true
+	_hf_finish()
+
+
+## FIX172: the holdfield smoke's generation routing file
+## (smoke-owned; production never reads it): the return
+## generation writes "exit" before its second launch, so
+## the second wait arms the hold-exit road.
+func _hf_smoke_stage() -> String:
+	var path: String = "user://holdfield_smoke_stage.txt"
+	if not FileAccess.file_exists(path):
+		return ""
+	var f: FileAccess = FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return ""
+	var t: String = f.get_as_text().strip_edges()
+	f.close()
+	return t
+
+
+func _hf_smoke_set_stage(stage: String) -> void:
+	var f: FileAccess = FileAccess.open("user://holdfield_smoke_stage.txt", FileAccess.WRITE)
+	if f != null:
+		f.store_string(stage)
+		f.close()
+
+
+## FIX172: the holdfield smoke's WAIT generation legs -
+## the wait stands (sessionless) while the timed stub
+## plays out on its own; the second cycle's wait arms
+## the hold-exit leg the runner judges.
+func _hf_wait_legs_async() -> void:
+	_hf_expect(_hold_waiting and _holding, "holdfield: the wait generation stands (the field arrangement's resident, stepped aside)")
+	_hf_expect(not _xr_enabled and (_xr_interface == null or not _xr_interface.is_initialized()),
+		"holdfield: the wait holds no VR session")
+	var contract: WatchdogContract = WatchdogContract.load_from_disk()
+	_hf_expect(contract != null and contract.session_id == _holding_session_id and contract.session_state == "live",
+		"holdfield: the contract stands live for the waited session")
+	_hf_expect(contract != null and contract.launcher_pid == OS.get_process_id(),
+		"holdfield: the contract's launcher_pid is THIS wait process (%d; the watchdog's return decision sees the wait)" % OS.get_process_id())
+	if _hf_smoke_stage() == "exit":
+		if _hf_failures == 0:
+			print("PVLDS HOLDFIELD SMOKE: wait legs PASS (exit road) - arming the hold-exit leg; the runner judges the disarm + exit + watchdog log")
+		else:
+			printerr("PVLDS HOLDFIELD SMOKE: wait legs FAIL (%d) (exit road) - arming the hold-exit leg anyway" % _hf_failures)
+		var c: WatchdogContract = WatchdogContract.load_from_disk()
+		c.hold_exit_fired_unix = int(Time.get_unix_time_from_system())
+		c.save_to_disk()
+	else:
+		if _hf_failures == 0:
+			print("PVLDS HOLDFIELD SMOKE: wait legs PASS - the table ends on its own; the return generation judges the resume")
+		else:
+			printerr("PVLDS HOLDFIELD SMOKE: wait legs FAIL (%d) - the table ends on its own anyway" % _hf_failures)
+	_hf_done = true
+
+
+## FIX172: the holdfield smoke's RETURN generation legs -
+## the room is back through the relay after a table that
+## ended on its own; judge the return, then launch the
+## second session, whose wait takes the exit road.
+func _hf_return_legs_async() -> void:
+	var sid: int = int(_hold_return_record.get("session_id", 0))
+	_hf_expect(sid > 0, "holdfield: the return generation carries the waited session's record (%d)" % sid)
+	var after: WatchdogContract = WatchdogContract.load_from_disk()
+	_hf_expect(after != null and after.session_id == sid and after.return_signalled_unix > 0 and after.session_state == "returned",
+		"holdfield: the table ended on its own (no kill from any launcher process) and the contract carries the return (session %d, state %s, stamp %d)" % [sid, after.session_state if after != null else "none", after.return_signalled_unix if after != null else -1])
+	_hf_expect(_hold_witness_text().contains("session re-opened"),
+		"holdfield: the witness carries the re-opened mark")
+	_hf_expect(_room != null and not _room.is_launch_in_wait(),
+		"holdfield: the room stands unfrozen after the return")
+	_hf_expect(not _intentional_launch_exit,
+		"holdfield: the intentional-exit flag stands reset in the return generation")
+	_hf_first_session = sid
+	# -- second launch: the relay runs again in the field
+	# arrangement too; the second wait takes the exit
+	# road, and the runner judges the disarm + exit + the
+	# watchdog log (signalled, never relaunched). --
+	var game: GameEntry = _hf_first_game()
+	if game == null:
+		_hf_fail("holdfield: no game in the library to launch")
+		_hf_done = true
+		_hf_finish()
+		return
+	_hf_smoke_set_stage("exit")
+	var asides_before: int = _hold_witness_text().count("session ended - stepped aside")
+	_on_launch_requested(game, game.resolve_default_build(_state))
+	_hf_expect(_launch_pending and _launch_session_id > sid,
+		"holdfield: the second launch armed a fresh session (%d after %d)" % [_launch_session_id, sid])
+	if _hf_failures == 0:
+		print("PVLDS HOLDFIELD SMOKE: return-generation legs PASS - the second settle relays; the second wait arms the hold-exit leg")
+	else:
+		printerr("PVLDS HOLDFIELD SMOKE: return-generation legs FAIL (%d) - the second settle relays anyway" % _hf_failures)
+	_hf_done = true
+	var held2_hf: bool = await _hold_wait_until(func() -> bool: return _holding, 75.0)
+	if _hold_witness_text().count("session ended - stepped aside") > asides_before:
+		return
+	_hf_expect(held2_hf, "holdfield: the second settle held too")
+	_hf_fail("holdfield: the second settle did not relay (no new aside mark in the witness)")
+	_hf_finish()
 
 
 ## --pvlds-smoke-holddark (FIX169): the dark resident's
@@ -18563,6 +19224,15 @@ func _hf_legs_async() -> void:
 ## (the starfield drifts at its standing rate), and a
 ## resumed room's frame moves again.
 func _drive_holddark_smoke() -> void:
+	if _hold_waiting:
+		# FIX172: the relay's WAIT generation - the dark
+		# span lives here now. The tick count keeps running
+		# (the wait legs read the iteration rate off it).
+		_hd_wait += 1
+		if not _hd_started:
+			_hd_started = true
+			_hd_wait_legs_async()
+		return
 	match _hd_phase:
 		0:
 			if _room != null and _room.visible and _room.wall_ready:
@@ -18582,7 +19252,10 @@ func _drive_holddark_smoke() -> void:
 				return ## the exit leg is armed; a healthy app leaves through its disarm within a poll or two
 			elif not _hd_started and _room != null and _room.wall_ready and _hd_wait >= 4:
 				_hd_started = true
-				_hd_legs_async()
+				if _hold_return_gen():
+					_hd_return_legs_async()
+				else:
+					_hd_legs_async()
 
 
 func _hd_expect(cond: bool, label: String) -> void:
@@ -18611,7 +19284,174 @@ func _hd_frame_bytes() -> PackedByteArray:
 	return img.get_data() if img != null else PackedByteArray()
 
 
+## FIX172: the holddark smoke's generation routing file
+## (smoke-owned; production never reads it): the return
+## generation writes "exit" before its second launch, so
+## the second wait arms the hold-exit road.
+func _hd_smoke_stage() -> String:
+	var path: String = "user://holddark_smoke_stage.txt"
+	if not FileAccess.file_exists(path):
+		return ""
+	var f: FileAccess = FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return ""
+	var t: String = f.get_as_text().strip_edges()
+	f.close()
+	return t
+
+
+func _hd_smoke_set_stage(stage: String) -> void:
+	var f: FileAccess = FileAccess.open("user://holddark_smoke_stage.txt", FileAccess.WRITE)
+	if f != null:
+		f.store_string(stage)
+		f.close()
+
+
+## FIX172 shape (b): the holddark smoke's SETTLE
+## generation - the pre-settle legs only; the dark span
+## itself is judged in the wait generation (the darkness
+## moved there with the hold), the re-light in the
+## return generation. Under PVLDS_HOLD_NC=stayresident
+## the FIX169 in-process legs run instead
+## (_hd_legs_inprocess_async).
 func _hd_legs_async() -> void:
+	if _hold_nc_stayresident:
+		_hd_legs_inprocess_async()
+		return
+	_hd_expect(_config != null and _config.hold_resident,
+		"holddark: the dial defaults ON (the staged config carries no key)")
+	var game: GameEntry = _scanner.games[0] if _scanner != null and not _scanner.games.is_empty() else null
+	_hd_expect(game != null, "holddark: the fixture library has a game to launch")
+	if game == null:
+		_hd_done = true
+		_hd_finish()
+		return
+	var build: TableBuild = game.resolve_default_build(_state)
+	# -- Launch 1: the real road, to the settle's hold. --
+	_on_launch_requested(game, build)
+	_hd_expect(_launch_pending, "holddark: the launch armed (the load wait stands)")
+	_hd_first_session = _launch_session_id
+	var held: bool = await _hold_wait_until(func() -> bool: return _holding, 75.0)
+	_hd_expect(held, "holddark: the settle held - the launcher stepped aside")
+	if _hold_witness_text().contains("session ended - stepped aside"):
+		if _hd_failures == 0:
+			print("PVLDS HOLDDARK SMOKE: settle-generation legs PASS - the wait generation judges the dark span")
+		_hd_done = true
+		return
+	_hd_fail("holddark: the settle did not step aside (no aside mark in the witness)")
+	_hd_done = true
+	_hd_finish()
+
+
+## FIX172: the holddark smoke's WAIT generation legs -
+## the dark span lives in the wait now, so its readings
+## are taken here: darkness standing (or the staylit
+## seam's absence), the beats advancing, the capped
+## iteration rate, the frozen frame. The lit waiter's
+## frame bytes are a plain clear colour - byte-identical
+## drawn or not - so the staylit reading is the rate
+## instead (uncapped), recorded as the re-based leg it
+## is. The wait then ends the table (or arms the exit
+## leg on the second cycle, per the stage file).
+func _hd_wait_legs_async() -> void:
+	var staylit: bool = _hold_nc_staylit
+	_hd_expect(_hold_waiting and _holding, "holddark: the wait generation stands (the dark span lives here now)")
+	if staylit:
+		_hd_expect(not _hold_dark, "holddark: the staylit seam kept the wait's darkness off (the lit wait stands)")
+	else:
+		_hd_expect(_hold_dark, "holddark: the wait stands dark for the hold (darkness engaged at its stand)")
+	var beats0: int = _hold_rec_beats
+	var iter0: int = _hd_wait
+	var frame_a: PackedByteArray = _hd_frame_bytes()
+	await get_tree().create_timer(2.6).timeout
+	var frame_b: PackedByteArray = _hd_frame_bytes()
+	var iter_rate: float = float(_hd_wait - iter0) / 2.6
+	if staylit:
+		_hd_expect(iter_rate > 40.0, "holddark: the lit wait ticks uncapped (%.1f/s - no darkness, no cap; the rate is the lit reading here, the wait's clear-colour frame being byte-identical drawn or not)" % iter_rate)
+	else:
+		_hd_expect(frame_a == frame_b, "holddark: the dark wait's drawn frame stands byte-frozen across 2.6s (no draw in the wait)")
+		_hd_expect(_hold_rec_beats > beats0, "holddark: the recorder's beats advanced across the wait's dark span (%d -> %d) - the heartbeat survives darkness" % [beats0, _hold_rec_beats])
+		_hd_expect(iter_rate > 2.0 and iter_rate < 40.0, "holddark: the wait ticks at the capped rate while dark (%.1f/s; poll + heartbeat stand, no spin)" % iter_rate)
+	# The exit-road wait (the second cycle) stamps the
+	# hold-exit out of the dark wait; the runner judges
+	# the disarm + the final contract.
+	if _hd_smoke_stage() == "exit":
+		if _hd_failures == 0:
+			print("PVLDS HOLDDARK SMOKE: wait legs PASS (exit road) - arming the hold-exit leg out of the dark wait; the runner judges")
+		else:
+			printerr("PVLDS HOLDDARK SMOKE: wait legs FAIL (%d) (exit road) - arming the hold-exit leg anyway" % _hd_failures)
+		var c: WatchdogContract = WatchdogContract.load_from_disk()
+		c.hold_exit_fired_unix = int(Time.get_unix_time_from_system())
+		c.save_to_disk()
+		_hd_done = true
+		return
+	# -- The return: kill the table; the REAL watchdog
+	# signals; the wait restarts into the room. --
+	var live: WatchdogContract = WatchdogContract.load_from_disk()
+	_hd_stub_pid = live.game_pid
+	_hd_expect(_hd_stub_pid > 0 and DirAccess.dir_exists_absolute("/proc/%d" % _hd_stub_pid),
+		"holddark: the table (stub) is still running under the wait - the session is live")
+	if _hd_failures == 0:
+		print("PVLDS HOLDDARK SMOKE: wait legs PASS - ending the table; the return generation judges the re-light")
+	else:
+		printerr("PVLDS HOLDDARK SMOKE: wait legs FAIL (%d) - ending the table anyway" % _hd_failures)
+		_hd_done = true
+		_hd_finish()
+		return
+	_hd_done = true
+	OS.kill(_hd_stub_pid)
+
+
+## FIX172: the holddark smoke's RETURN generation legs -
+## the re-light is a new process now: it must stand lit
+## (no darkness carried over the restart), its room
+## unfrozen, its drawn frame moving. Then the second
+## launch relays again and the second wait re-darkens.
+func _hd_return_legs_async() -> void:
+	var sid: int = int(_hold_return_record.get("session_id", 0))
+	_hd_expect(sid > 0, "holddark: the return generation carries the waited session's record (%d)" % sid)
+	_hd_expect(not _hold_dark, "holddark: the return generation stands lit (the wait's darkness did not carry over the restart)")
+	var after: WatchdogContract = WatchdogContract.load_from_disk()
+	_hd_expect(after != null and after.session_id == sid and after.return_signalled_unix > 0 and after.session_state == "returned",
+		"holddark: the contract shows the return (stamp standing, state returned)")
+	_hd_expect(_room != null and not _room.is_launch_in_wait(),
+		"holddark: the room unfroze - the load wait is over")
+	_hd_expect(not _intentional_launch_exit,
+		"holddark: the intentional-exit flag stands reset in the return generation")
+	var frame_c: PackedByteArray = _hd_frame_bytes()
+	await get_tree().create_timer(1.4).timeout
+	var frame_d: PackedByteArray = _hd_frame_bytes()
+	_hd_expect(frame_c != frame_d, "holddark: the returned room's drawn frame moves (rendering stands in the new generation)")
+	_hd_first_session = sid
+	# -- Launch 2: the relay runs again; the second wait
+	# takes the exit road out of its own dark span. --
+	var game: GameEntry = _scanner.games[0] if _scanner != null and not _scanner.games.is_empty() else null
+	_hd_expect(game != null, "holddark: the fixture library has a game to launch")
+	if game == null:
+		_hd_done = true
+		_hd_finish()
+		return
+	_hd_smoke_set_stage("exit")
+	var asides_before: int = _hold_witness_text().count("session ended - stepped aside")
+	_on_launch_requested(game, game.resolve_default_build(_state))
+	_hd_expect(_launch_pending and _launch_session_id > sid,
+		"holddark: the second launch armed under a new session (%d after %d)" % [_launch_session_id, sid])
+	if _hd_failures == 0:
+		print("PVLDS HOLDDARK SMOKE: return-generation legs PASS - the second settle relays; the second wait arms the hold-exit leg")
+	else:
+		printerr("PVLDS HOLDDARK SMOKE: return-generation legs FAIL (%d) - the second settle relays anyway" % _hd_failures)
+	_hd_done = true
+	var held2: bool = await _hold_wait_until(func() -> bool: return _holding, 75.0)
+	if _hold_witness_text().count("session ended - stepped aside") > asides_before:
+		return
+	_hd_expect(held2, "holddark: the second settle held too")
+	_hd_fail("holddark: the second settle did not relay (no new aside mark in the witness)")
+	_hd_finish()
+
+
+## The FIX169 in-process legs, kept whole as the
+## stayresident seam's bench road.
+func _hd_legs_inprocess_async() -> void:
 	var staylit: bool = _hold_nc_staylit
 	_hd_expect(_config != null and _config.hold_resident,
 		"holddark: the dial defaults ON (the staged config carries no key)")
