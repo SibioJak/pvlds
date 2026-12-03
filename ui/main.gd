@@ -185,6 +185,8 @@ var _launch_service: LaunchService = null
 var _intentional_launch_exit: bool = false ## quitting FOR a launch must not disarm the watchdog
 var _hold_nc_neverquit: bool = false ## FIX165 HOLD TEST: PVLDS_HOLD_NC=neverquit - _settle_launch still marks the session live but SKIPS the hand-off quit, so this launcher stays resident, room up and XR session alive, for the whole session (the loads consult's Q1 experiment). FIX166: the seam survives as a bench force-on only - the product switch is the config's hold_resident dial, and the witness below is permanent.
 var _hold_nc_staylit: bool = false ## FIX169: PVLDS_HOLD_NC=staylit - the hold stands but darkness never engages (the pre-FIX169 full-rate lit hold), so the darkness machinery is convictable by its absence on the bench and the field can A/B.
+var _hold_nc_obeyclose: bool = false ## FIX171: PVLDS_HOLD_NC=obeyclose - a window close during the hold is OBEYED (the pre-FIX171 road: disarm judged by the standing rule, confession, quit), so the hold's close guard is convictable by its absence on the bench and the field can A/B.
+var _hold_resume_in_flight: bool = false ## FIX171: a resume is running (set at _resume_from_hold's entry, cleared at its end) - the resume span counts as in-hold for the close guard, so a close landing mid-resume is ignored like one landing mid-hold.
 var _hold_dark: bool = false ## FIX169: the resident is dark for the hold - the root viewport's updates stand DISABLED (no draw exists, so no XR frame is submitted) and the main loop's iteration rate stands capped, for exactly the hold's span. Engaged in _settle_launch's stay branch, released as _resume_from_hold's first step.
 var _hold_dark_prev_max_fps: int = 0 ## FIX169: Engine.max_fps as it stood when darkness engaged - restored verbatim at the re-light.
 var _holding: bool = false ## FIX166: the launcher is holding a live table session resident (the stay-in-VR hold): the settle succeeded with residency in force, the room stands frozen behind the table, and _poll_hold watches the contract for the session's return signal or a hold-exit stamp.
@@ -677,7 +679,7 @@ var _bulge_started: bool = false ## the bulge smoke's legs are running (async)
 var _bulge_done: bool = false ## the bulge smoke's legs are finished
 var _bulge_failures: int = 0 ## the bulge smoke's failed-leg count
 var _bulge_wait: int = 0 ## the bulge smoke's driver frame counter
-var _smoke_hold: bool = false ## --pvlds-smoke-hold: FIX166 - the stay-in-VR hold's contract-level legs. Boots on the landing fixture with a stub "VPX" (a sleeper process) and the dial ON: launch through the real _on_launch_requested, ride the load cap to the settle, assert the launcher HOLDS (no quit, room frozen); kill the stub and let the REAL watchdog signal the return through the contract, assert the room resumes in place (unfrozen, origin consumed, intentional-exit flag reset); launch a second time and assert the hold re-arms; finally stamp the hold-exit as the watchdog's gesture watcher would and let the app exit through its disarm - the RUNNER judges that leg from the contract + exit code. Proves the contract loop end to end; it does NOT prove the headset view (no XR session exists on this bench) - the field run is the hold's look judge.
+var _smoke_hold: bool = false ## --pvlds-smoke-hold: FIX166 - the stay-in-VR hold's contract-level legs. Boots on the landing fixture with a stub "VPX" (a sleeper process) and the dial ON: launch through the real _on_launch_requested, ride the load cap to the settle, assert the launcher HOLDS (no quit, room frozen); FIX171: deliver a window close during the first hold and assert the ignored line stands in the witness, the process stands, and the beats continue past it (under PVLDS_HOLD_NC=obeyclose the same delivery must kill the app by the confessed window-close road - the runner judges that mode); kill the stub and let the REAL watchdog signal the return through the contract, assert the room resumes in place (unfrozen, origin consumed, intentional-exit flag reset); launch a second time and assert the hold re-arms; finally stamp the hold-exit as the watchdog's gesture watcher would and let the app exit through its disarm - the RUNNER judges that leg from the contract + exit code. Proves the contract loop end to end; it does NOT prove the headset view (no XR session exists on this bench) - the field run is the hold's look judge.
 var _hold_phase: int = 0 ## the hold smoke's driver phase
 var _hold_started: bool = false ## the hold smoke's legs are running (async)
 var _hold_done: bool = false ## the hold smoke's resume legs are finished (the exit leg is the runner's to judge)
@@ -1235,6 +1237,7 @@ func _ready() -> void:
 	# product switch is the config's hold_resident dial.
 	_hold_nc_neverquit = OS.get_environment("PVLDS_HOLD_NC") == "neverquit"
 	_hold_nc_staylit = OS.get_environment("PVLDS_HOLD_NC") == "staylit"
+	_hold_nc_obeyclose = OS.get_environment("PVLDS_HOLD_NC") == "obeyclose"
 	# FIX168: the XR session witness is APPEND-ONLY across
 	# boots - the boot line below is the marker between
 	# runs, appended like every other line. (FIX166
@@ -1249,6 +1252,8 @@ func _ready() -> void:
 		_xr_witness_log("hold seam: PVLDS_HOLD_NC=neverquit forces residency on (bench seam; the dial is the product switch)")
 	if _hold_nc_staylit:
 		_xr_witness_log("hold seam: PVLDS_HOLD_NC=staylit - the hold stands lit, FIX169 darkness never engages (bench/field A/B seam)")
+	if _hold_nc_obeyclose:
+		_xr_witness_log("hold seam: PVLDS_HOLD_NC=obeyclose - a window close during the hold is obeyed, the pre-FIX171 road (bench conviction seam)")
 	# The graduation's world-lock negative-control seam
 	# (PVLDS_BG_NC=drum): parents the background stack to the
 	# drum so the graduation smoke's lock leg fails by name.
@@ -3993,6 +3998,7 @@ func _hold_relight() -> void:
 ## consumption defers to its close: the origin seats wall
 ## focus, and the detail owns the room while it stands.
 func _resume_from_hold() -> void:
+	_hold_resume_in_flight = true ## FIX171: the resume span counts as in-hold for the close guard until this function completes (cleared at its end)
 	_hold_relight() ## FIX169: the dark hold ends - the viewport draws again before the room's resume runs (the FIX166 body below is verbatim)
 	var game: GameEntry = _holding_game
 	var sid: int = _holding_session_id
@@ -4011,6 +4017,7 @@ func _resume_from_hold() -> void:
 		_apply_return_origin()
 	if _art_warmer != null and _scanner != null:
 		_art_warmer.warm_library(_scanner.games)
+	_hold_resume_in_flight = false ## FIX171: the resume is complete; a window close from here is a browsing close again
 
 
 ## --pvlds-shot-launch: fire a real launch once the wall is ready,
@@ -5203,6 +5210,16 @@ func _on_exit_requested() -> void:
 ## handoff (Virtual Desktop's session transfer when VPX takes
 ## the headset is the known suspect), and the environment must
 ## not be able to dismiss a session the player is waiting on.
+## FIX171: DURING the hold the same law stands, convicted in
+## the field (session 505, 1.1.55: the witness's confession
+## read "quitting: window close" seconds into the hold, the
+## watchdog's death watch read the exit a clean 0xFFFFFFFF,
+## and the session had stood FOCUSED on every poll - the
+## resident was healthy and obeyed a close it should never
+## have answered). The hold's real exits never travel this
+## road (return signal, hold-exit stamp, external kill), so
+## a close landing while a hold stands - the resume span
+## included - is written to the witness and ignored.
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_EXIT_TREE:
 		# Backstop for every quit route not named above (dev
@@ -5223,6 +5240,17 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST:
 		if _launch_pending:
 			print("PVLDS: window close ignored during the load wait")
+			return
+		if (_holding or _hold_resume_in_flight) and not _hold_nc_obeyclose:
+			# FIX171: the hold's close guard (see the note
+			# above the function). The line goes to the
+			# witness - through the hold recorder's handle
+			# while it stands - because the witness is the
+			# field's evidence: its presence with unbroken
+			# beats behind it is the fix's pass picture.
+			# No confession is written: nothing quit.
+			_xr_witness_log("close received during hold - ignored")
+			print("PVLDS: window close ignored during the hold (FIX171)")
 			return
 		_request_art_warm_stop()
 		if _launch_service != null and not _intentional_launch_exit:
@@ -18257,6 +18285,21 @@ func _hold_finish() -> void:
 		get_tree().quit(1)
 
 
+## FIX171: the staged witness's current text, read back
+## from disk. The hold recorder flushes every mark as
+## written (and _xr_witness_log routes through its
+## handle during a hold), so the ignored line is on
+## disk the moment the close lands.
+func _hold_witness_text() -> String:
+	var path: String = "user://".path_join(XR_WITNESS_FILE)
+	var f: FileAccess = FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return ""
+	var text: String = f.get_as_text()
+	f.close()
+	return text
+
+
 ## Poll a condition once a second until it holds or the
 ## budget runs out; returns the outcome.
 func _hold_wait_until(callable: Callable, budget_sec: float) -> bool:
@@ -18313,6 +18356,30 @@ func _hold_legs_async() -> void:
 	# runs on the Linux bench.
 	_hold_expect(_hold_stub_pid > 0 and DirAccess.dir_exists_absolute("/proc/%d" % _hold_stub_pid),
 		"hold: the table (stub) is still running - the session is live, not settled-and-gone")
+	# -- FIX171: the close-in-hold legs. A window close
+	# lands during the hold - the field's convicted death
+	# (session 505: the resident obeyed it seconds in).
+	# The delivery is the lockout smoke's standing
+	# synthetic call. Under the obeyclose seam the close
+	# is obeyed instead: the app leaves by the confessed
+	# window-close road inside the call below, and the
+	# RUNNER judges the death (exit + confession, no
+	# ignored line) - the legs past this point never run
+	# in that mode. --
+	if _hold_nc_obeyclose:
+		print("PVLDS HOLD SMOKE: obeyclose legs - delivering a window close during the hold; the runner judges the confessed death")
+		_hold_done = true
+		_notification(NOTIFICATION_WM_CLOSE_REQUEST)
+		return
+	var beats_before_close: int = _hold_rec_beats
+	_notification(NOTIFICATION_WM_CLOSE_REQUEST)
+	_hold_expect(_holding,
+		"hold: the window close during the hold did not end it (the process stands)")
+	_hold_expect(_hold_witness_text().contains("close received during hold - ignored"),
+		"hold: the witness carries the ignored line (close received during hold - ignored)")
+	var beats_past_close: bool = await _hold_wait_until(func() -> bool: return _hold_rec_beats > beats_before_close, 10.0)
+	_hold_expect(beats_past_close,
+		"hold: the recorder's beats continued past the ignored close")
 	# -- The return: kill the table; the REAL watchdog
 	# signals through the contract; the room resumes. --
 	OS.kill(_hold_stub_pid)
