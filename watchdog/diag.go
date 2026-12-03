@@ -11,6 +11,17 @@ package main
 //	           focus guard. Sightings, supervision, exit
 //	           detection and the closer are untouched.
 //
+// FIX174 adds the second key:
+//
+//	bridge=off the VR bridge stands down - at run start
+//	           no pvlds_bridge.exe is spawned, and no
+//	           session requests a hold: the exit order
+//	           is exactly 1.1.58's. Read at run start
+//	           (the spawn decision) and latched per
+//	           session like herd (the hold decision), so
+//	           a file dropped in mid-run arms the NEXT
+//	           session, never a half-changed one.
+//
 // (FIX152's spawn_delay_sec key stood here in
 // 1.1.37–1.1.39: the cold spawn's settle delay. FIX155
 // removed the cold spawn, and the key died with it -
@@ -35,8 +46,9 @@ import (
 
 // diagState is what one read of pvlds_diag.txt decided.
 type diagState struct {
-	present bool // the file was there (its contents may still be junk)
-	herdOff bool // it carries herd=off
+	present   bool // the file was there (its contents may still be junk)
+	herdOff   bool // it carries herd=off
+	bridgeOff bool // FIX174: it carries bridge=off
 }
 
 // readDiag reads and parses the diag file in dir.
@@ -53,6 +65,9 @@ func readDiag(dir string) diagState {
 		}
 		if k == "herd" && v == "off" {
 			st.herdOff = true
+		}
+		if k == "bridge" && v == "off" {
+			st.bridgeOff = true
 		}
 	}
 	return st

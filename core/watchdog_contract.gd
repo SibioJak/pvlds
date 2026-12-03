@@ -95,6 +95,37 @@ extends RefCounted
 ##                    (checkin / perform_launch) - the
 ##                    hold_exit_fired_unix exception, verbatim.
 ##                    Schema stays v2.
+##   bridge_hold / bridge_hold_seq / bridge_hold_unix_ms /
+##   bridge_card_path / bridge_max_hold_ms
+##                    FIX174: WATCHDOG-owned: the VR bridge's
+##                    hold request (a separate native OpenXR
+##                    program, pvlds_bridge.exe, that holds
+##                    the headset on a still card while VPX
+##                    closes and the launcher boots). The
+##                    watchdog bumps the seq, stands the hold
+##                    and stamps the request (MILLISECONDS)
+##                    at a session's exit, ahead of its
+##                    CLOSE_APP; the bridge reads the
+##                    contract read-only and lets go on its
+##                    own rules. The launcher never writes
+##                    these; they ride through its
+##                    load-then-save untouched because
+##                    load/save carry them verbatim - a save
+##                    that dropped one would kill the design
+##                    silently. Schema stays v2.
+##   room_focused_unix_ms  FIX174: LAUNCHER-owned: stamped in
+##                    MILLISECONDS when the room's XR
+##                    session first reaches VISIBLE (state
+##                    >= 4) after a boot or a hold resume -
+##                    the bridge's release cue (its rule
+##                    compares the stamp against
+##                    bridge_hold_unix_ms). The field's
+##                    name is the bridge's; the stamp point
+##                    is VISIBLE by the round's ruling -
+##                    the room may never reach FOCUSED while
+##                    the bridge holds the session. The
+##                    watchdog carries it through its merged
+##                    writes untouched. Schema stays v2.
 ##   session_id       increments on every launch; how the watchdog
 ##                    knows a NEW session was armed after a relaunch
 ##   session_state    idle | loading | live | returned | failed
@@ -194,6 +225,14 @@ var hold_exit_enabled: bool = true
 var hold_exit_fired_unix: int = 0
 var hold_resident: bool = false
 var return_signalled_unix: int = 0
+## FIX174: the bridge's hold request (watchdog-owned,
+## carried verbatim) and the room stamp (launcher-owned).
+var bridge_hold: bool = false
+var bridge_hold_seq: int = 0
+var bridge_hold_unix_ms: int = 0
+var bridge_card_path: String = ""
+var bridge_max_hold_ms: int = 0
+var room_focused_unix_ms: int = 0
 var session_id: int = 0
 var session_state: String = "idle"
 var game_exe_path: String = ""
@@ -255,6 +294,12 @@ static func load_from_disk() -> WatchdogContract:
 	c.hold_exit_fired_unix = int(d.get("hold_exit_fired_unix", 0))
 	c.hold_resident = bool(d.get("hold_resident", false))
 	c.return_signalled_unix = int(d.get("return_signalled_unix", 0))
+	c.bridge_hold = bool(d.get("bridge_hold", false))
+	c.bridge_hold_seq = int(d.get("bridge_hold_seq", 0))
+	c.bridge_hold_unix_ms = int(d.get("bridge_hold_unix_ms", 0))
+	c.bridge_card_path = str(d.get("bridge_card_path", ""))
+	c.bridge_max_hold_ms = int(d.get("bridge_max_hold_ms", 0))
+	c.room_focused_unix_ms = int(d.get("room_focused_unix_ms", 0))
 	c.session_id = int(d.get("session_id", 0))
 	c.session_state = str(d.get("session_state", "idle"))
 	c.session_state = WatchdogContract.normalize_state(c.session_state)
@@ -295,6 +340,12 @@ func to_dictionary() -> Dictionary:
 	d["hold_exit_fired_unix"] = hold_exit_fired_unix
 	d["hold_resident"] = hold_resident
 	d["return_signalled_unix"] = return_signalled_unix
+	d["bridge_hold"] = bridge_hold
+	d["bridge_hold_seq"] = bridge_hold_seq
+	d["bridge_hold_unix_ms"] = bridge_hold_unix_ms
+	d["bridge_card_path"] = bridge_card_path
+	d["bridge_max_hold_ms"] = bridge_max_hold_ms
+	d["room_focused_unix_ms"] = room_focused_unix_ms
 	d["session_id"] = session_id
 	d["session_state"] = session_state
 	d["game_exe_path"] = game_exe_path

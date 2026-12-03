@@ -200,6 +200,7 @@ var _return_origin_deferred: bool = false ## FIX166: a resume landed while the d
 var _xr_witness_last_state: int = -999 ## FIX165: the XR session state the witness last logged (-999 = nothing logged yet)
 var _xr_witness_ending_seen: bool = false ## FIX165: the session_ending signal has been entered in the witness log
 var _xr_witness_last_poll_msec: int = 0 ## FIX166: the witness state's read cadence (~100 ms - the transitions it exists for are coarser, and the read is not free on every bench)
+var _room_focus_stamped: bool = false ## FIX174: this boot's (or hold resume's) room stamp for the VR bridge has been written - see _maybe_stamp_room_focused. Stands false at boot; _resume_from_hold clears it so the resume's own rise stamps afresh.
 var _quit_confessed: bool = false ## FIX170: a quit road has written its "quitting: <road>" confession to the witness (see _confess_quit) - the EXIT_TREE backstop writes one only when no road did.
 var _hold_nc_stayresident: bool = false ## FIX172: PVLDS_HOLD_NC=stayresident - the hold stands IN this process (the pre-FIX172 in-VR hold whole: dark, close-ignoring, resuming in place), so the step-aside relay is convictable by its absence on the bench and the field can A/B.
 var _hold_nc_waitname: bool = false ## FIX173: PVLDS_HOLD_NC=waitname - the step-aside restarts into the wait under THIS process's own image (the pre-FIX173 road), so the waiter's rename is convictable by its absence on the bench and the field can A/B.
@@ -1876,6 +1877,29 @@ func _poll_xr_witness() -> void:
 			if state >= 0 and state < XR_SESSION_STATE_NAMES.size() else "NONE"
 		_xr_witness_log("session state -> %d (%s)" % [state, state_name])
 		_xr_witness_last_state = state
+	_maybe_stamp_room_focused(state) ## FIX174: the bridge's release stamp rides the same poll
+
+
+## FIX174: the VR bridge's release stamp. When the room's
+## XR session first reaches VISIBLE (state >= 4) after a
+## boot or a hold resume, stamp room_focused_unix_ms in
+## the contract (load-modify-save; the watchdog's bridge
+## fields ride through the class untouched). The bridge
+## releases its hold when the stamp is newer than its
+## hold's request time. VISIBLE, not FOCUSED, by the
+## round's ruling: the room may never reach FOCUSED
+## while the bridge holds the session, and the bridge's
+## rule only compares the two times. Once per
+## boot/resume - the flag stands from boot, and
+## _resume_from_hold clears it for the resume's rise.
+func _maybe_stamp_room_focused(state: int) -> void:
+	if _room_focus_stamped or state < 4:
+		return
+	_room_focus_stamped = true
+	var c: WatchdogContract = WatchdogContract.load_from_disk()
+	c.room_focused_unix_ms = int(Time.get_unix_time_from_system() * 1000.0)
+	c.save_to_disk()
+	_xr_witness_log("MARK room stamp: the session reached VISIBLE; room_focused_unix_ms stamped for the bridge")
 
 
 func _seed_dummy_config() -> void:
@@ -4399,6 +4423,7 @@ func _hold_relight() -> void:
 ## focus, and the detail owns the room while it stands.
 func _resume_from_hold() -> void:
 	_hold_resume_in_flight = true ## FIX171: the resume span counts as in-hold for the close guard until this function completes (cleared at its end)
+	_room_focus_stamped = false ## FIX174: the resume's own rise stamps the bridge's release afresh (see _maybe_stamp_room_focused)
 	_hold_relight() ## FIX169: the dark hold ends - the viewport draws again before the room's resume runs (the FIX166 body below is verbatim)
 	var game: GameEntry = _holding_game
 	var sid: int = _holding_session_id
@@ -34593,6 +34618,56 @@ func _run_core_test() -> void:
 	var stale5: WatchdogContract = WatchdogContract.load_from_disk()
 	_expect(stale5.session_state == "loading" and stale5.game_table_path == "",
 		"fix155: a contract carrying the retired keys loads clean (keys ignored, no table path)", failures)
+	# FIX174: the bridge's six fields - the watchdog-owned
+	# five (hold, seq, request stamp, card path, max hold)
+	# and the launcher-owned room stamp - round-trip
+	# through the contract file; a contract written before
+	# they existed loads them at their off defaults.
+	contract.bridge_hold = true
+	contract.bridge_hold_seq = 7
+	contract.bridge_hold_unix_ms = 1796000000001
+	contract.bridge_card_path = "C:/cards/pharaoh.png"
+	contract.bridge_max_hold_ms = 45000
+	contract.room_focused_unix_ms = 1796000001234
+	_expect(contract.save_to_disk(), "fix174: contract carrying the bridge fields saves", failures)
+	var contract6: WatchdogContract = WatchdogContract.load_from_disk()
+	_expect(contract6.bridge_hold and contract6.bridge_hold_seq == 7
+		and contract6.bridge_hold_unix_ms == 1796000000001
+		and contract6.bridge_card_path == "C:/cards/pharaoh.png"
+		and contract6.bridge_max_hold_ms == 45000
+		and contract6.room_focused_unix_ms == 1796000001234,
+		"fix174: the bridge's six fields round-trip (watchdog-owned five + the room stamp)", failures)
+	var written6: Dictionary = contract6.to_dictionary()
+	_expect(bool(written6.get("bridge_hold", false)) and int(written6.get("bridge_hold_seq", 0)) == 7
+		and int(written6.get("room_focused_unix_ms", 0)) == 1796000001234,
+		"fix174: the written contract carries the bridge keys", failures)
+	_expect(_write_text_file(contract_file, "{\"session_state\": \"live\"}"),
+		"fix174: pre-field contract written", failures)
+	var contract7: WatchdogContract = WatchdogContract.load_from_disk()
+	_expect(not contract7.bridge_hold and contract7.bridge_hold_seq == 0
+		and contract7.bridge_hold_unix_ms == 0 and contract7.bridge_card_path == ""
+		and contract7.bridge_max_hold_ms == 0 and contract7.room_focused_unix_ms == 0,
+		"fix174: a contract without the bridge keys loads them off/empty", failures)
+	# FIX174: the stamp leg - the staged contract stands
+	# with no room stamp; a rise short of VISIBLE stamps
+	# nothing; the rise to VISIBLE stamps (milliseconds);
+	# a further rise stamps nothing more (a sentinel the
+	# test plants survives: once per boot).
+	_room_focus_stamped = false
+	_maybe_stamp_room_focused(3)
+	_expect(WatchdogContract.load_from_disk().room_focused_unix_ms == 0,
+		"fix174: a rise short of VISIBLE stamps nothing", failures)
+	_maybe_stamp_room_focused(4)
+	var stamped_once: int = WatchdogContract.load_from_disk().room_focused_unix_ms
+	_expect(stamped_once > 1000000000000,
+		"fix174: the rise to VISIBLE stamps room_focused_unix_ms (ms)", failures)
+	var sentinel: WatchdogContract = WatchdogContract.load_from_disk()
+	sentinel.room_focused_unix_ms = 4242424242
+	_expect(sentinel.save_to_disk(), "fix174: sentinel contract saves", failures)
+	_maybe_stamp_room_focused(5)
+	_expect(WatchdogContract.load_from_disk().room_focused_unix_ms == 4242424242,
+		"fix174: the stamp lands once per boot (a later rise rewrites nothing)", failures)
+	_room_focus_stamped = false
 	if contract_backup != "":
 		var cf: FileAccess = FileAccess.open(contract_file, FileAccess.WRITE)
 		if cf != null:

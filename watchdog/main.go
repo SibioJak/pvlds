@@ -131,7 +131,7 @@ import (
 // session header line alongside the launcher version the
 // contract carries, so a field log names both halves of the
 // pair that produced it.
-const WatchdogVersion = "1.1.58"
+const WatchdogVersion = "1.1.59"
 
 type Contract struct {
 	Version int  `json:"version"`
@@ -197,8 +197,8 @@ type Contract struct {
 	// read. The close duty itself stays unconditional — the
 	// hold is an ADDITIONAL, separately gated exit, not a
 	// switch on the closer.
-	HoldExitEnabled   bool   `json:"hold_exit_enabled"`
-	HoldExitFiredUnix int64  `json:"hold_exit_fired_unix"`
+	HoldExitEnabled   bool  `json:"hold_exit_enabled"`
+	HoldExitFiredUnix int64 `json:"hold_exit_fired_unix"`
 	// Stay-in-VR hold (FIX166; return_logic.go carries the
 	// law). HoldResident is mirrored by the launcher from
 	// its config on every check-in / launch write, like
@@ -217,6 +217,35 @@ type Contract struct {
 	// hold_exit_fired_unix exception, verbatim.
 	HoldResident        bool  `json:"hold_resident"`
 	ReturnSignalledUnix int64 `json:"return_signalled_unix"`
+	// The VR bridge (FIX174; bridge.go carries the law).
+	// BridgeHold + BridgeHoldSeq + BridgeHoldUnixMs +
+	// BridgeCardPath + BridgeMaxHoldMs are owned by THIS
+	// process: at a session's exit the closer's new front
+	// stage asks the bridge — a separate native OpenXR
+	// program (pvlds_bridge.exe, spawned by this process
+	// at run start, reading the contract read-only) — to
+	// hold the headset on a still card while VPX closes
+	// and the launcher boots, and the bridge lets go on
+	// its own. RoomFocusedUnixMs is owned by the
+	// LAUNCHER: stamped in MILLISECONDS when the room's
+	// session first reaches VISIBLE after a boot or a
+	// hold resume (the field's name is the bridge's; the
+	// stamp point is VISIBLE by the round's ruling — the
+	// room may never reach FOCUSED while the bridge
+	// holds the session, and the bridge's release rule
+	// only compares the stamp against BridgeHoldUnixMs).
+	// All six ride every merged write so neither side's
+	// saves ever drop the other's facts — a dropped
+	// field kills the design silently. Absent in
+	// contracts written before the fields existed:
+	// hold=false, seq=0, stamps 0 — no bridge duty,
+	// today's behaviour exactly. Schema stays v2.
+	BridgeHold        bool   `json:"bridge_hold"`
+	BridgeHoldSeq     int64  `json:"bridge_hold_seq"`
+	BridgeHoldUnixMs  int64  `json:"bridge_hold_unix_ms"`
+	BridgeCardPath    string `json:"bridge_card_path"`
+	BridgeMaxHoldMs   int64  `json:"bridge_max_hold_ms"`
+	RoomFocusedUnixMs int64  `json:"room_focused_unix_ms"`
 	SessionID         int    `json:"session_id"`
 	SessionState      string `json:"session_state"`
 	GameExePath       string `json:"game_exe_path"`
@@ -535,30 +564,46 @@ func main() {
 	var sessionHold holdLadder
 
 	var (
-		sawGameAlive      bool
-		awaitingOutcome   bool
-		relaunchedPID     int
-		relaunchedAt      int64
-		sessionAtRelaunch int
-		strikes           int
-		sessionCloser     closer
-		sessionFGTracker  fgTracker
-		sessionFocus      focusSequence     // the launch focus sequence (focus.go)
-		sessionGuard      focusGuard        // the live-session focus guard (guard.go)
-		focusHeaderLog    int               // the session the header line has been logged for
-		focusTargetLog    int               // the session the target bookkeeping belongs to
-		focusTargetHWND   uintptr           // the target last named in the log for focusTargetLog
-		actRuntimeSession int               // the session actRuntimeMs belongs to
-		actRuntimeMs      int64             // first tick the session's runtime stamp was observed (the focus sequence's anchor)
-		pinemhiMissingLog bool              // the manage-on-but-no-exe line has been logged this duty spell (no retry spam)
-		pinemhiLatch      pinemhiStartLatch // WATCHERFIX: a failed watcher start logs once per spell, then latches
-		pinemhiRun        pinemhiRunLatch   // APPRUN: once a session makes the watcher wanted, it stays wanted for the whole app run
-		contractGoneCount int               // consecutive polls with the contract file missing (the stand-down debounce)
-		sessionB2S        b2sSighting       // the B2S server process sighting (b2s_sighting.go)
-		sessionDiag       diagState         // FIX151: the session's latched pvlds_diag.txt state (diag.go)
-		sessionDeathWatch *deathWatch       // FIX170: the launcher death watch (deathwatch.go) - a held handle on the resident launcher, fed every tick of a holding session
-		deathWatchFailLog int               // the session the death watch's open-failure line has been logged for
+		sawGameAlive       bool
+		awaitingOutcome    bool
+		relaunchedPID      int
+		relaunchedAt       int64
+		sessionAtRelaunch  int
+		strikes            int
+		sessionCloser      closer
+		sessionFGTracker   fgTracker
+		sessionFocus       focusSequence     // the launch focus sequence (focus.go)
+		sessionGuard       focusGuard        // the live-session focus guard (guard.go)
+		focusHeaderLog     int               // the session the header line has been logged for
+		focusTargetLog     int               // the session the target bookkeeping belongs to
+		focusTargetHWND    uintptr           // the target last named in the log for focusTargetLog
+		actRuntimeSession  int               // the session actRuntimeMs belongs to
+		actRuntimeMs       int64             // first tick the session's runtime stamp was observed (the focus sequence's anchor)
+		pinemhiMissingLog  bool              // the manage-on-but-no-exe line has been logged this duty spell (no retry spam)
+		pinemhiLatch       pinemhiStartLatch // WATCHERFIX: a failed watcher start logs once per spell, then latches
+		pinemhiRun         pinemhiRunLatch   // APPRUN: once a session makes the watcher wanted, it stays wanted for the whole app run
+		contractGoneCount  int               // consecutive polls with the contract file missing (the stand-down debounce)
+		sessionB2S         b2sSighting       // the B2S server process sighting (b2s_sighting.go)
+		sessionDiag        diagState         // FIX151: the session's latched pvlds_diag.txt state (diag.go)
+		sessionDeathWatch  *deathWatch       // FIX170: the launcher death watch (deathwatch.go) - a held handle on the resident launcher, fed every tick of a holding session
+		deathWatchFailLog  int               // the session the death watch's open-failure line has been logged for
+		sessionBridge      bridgeRun         // FIX174: the VR bridge's spawn state for this run (bridge.go)
+		sessionBridgeStage bridgeStage       // FIX174: the exit order's bridge front stage (bridge.go)
 	)
+
+	// FIX174: the VR bridge's spawn (bridge.go) — once,
+	// at run start, before any session: the bridge idles
+	// on the contract until an exit asks it to hold the
+	// headset. The diag read here decides the SPAWN
+	// only; each session's hold decision latches its own
+	// diag read at its header tick, like herd. bridge=off
+	// at run start means no spawn and (through the same
+	// latch) no holds — the exit order is 1.1.58's.
+	if runDiag := readDiag(cdir); runDiag.bridgeOff {
+		logf("watchdog: bridge: off (pvlds_diag.txt) - no bridge this run; the exit order is 1.1.58's")
+	} else {
+		sessionBridge.ensureSpawned()
+	}
 
 	relaunch := func(c *Contract, why string) {
 		if c.LauncherPath == "" {
@@ -786,6 +831,16 @@ func main() {
 						logf("watchdog: session %d: diag herd: off (pvlds_diag.txt) - no focus herding, no activation cycle, no focus sequence this session", c.SessionID)
 					} else if sessionDiag.present {
 						logf("watchdog: session %d: diag herd: on (pvlds_diag.txt present; herd not off)", c.SessionID)
+					}
+					// FIX174: the diag bridge state, logged
+					// beside herd in the same pattern - off
+					// names itself, a present file that does
+					// not say off names that, and a silent
+					// default run keeps the standing shape.
+					if sessionDiag.bridgeOff {
+						logf("watchdog: session %d: diag bridge: off (pvlds_diag.txt) - no bridge hold this session; the exit order is 1.1.58's", c.SessionID)
+					} else if sessionDiag.present {
+						logf("watchdog: session %d: diag bridge: on (pvlds_diag.txt present; bridge not off)", c.SessionID)
 					}
 					// FIX117: a non-default actuation setting
 					// names itself in the header - a field log
@@ -1133,7 +1188,64 @@ func main() {
 				// platform leaves. When VPX dies, the ordinary
 				// death path below relaunches the launcher.
 				sightedNow, _ := gameWindowExists(c.GamePID, c.SessionID)
-				act, armedNow := sessionCloser.tick(time.Now().UnixMilli(), c.SessionID, c.SessionState, true, sightedNow, c.RuntimeSeenUnix > 0, ws)
+				// FIX174: the bridge front stage (bridge.go)
+				// stands in front of the closer's CLOSE_APP.
+				// While a stage waits for this session, the
+				// closer does not tick at all — its stage
+				// clock stands rewound at the pre-fire stage,
+				// so when the wait ends the ladder's timing
+				// base is the real send and the ladder runs
+				// exactly as in 1.1.58, only later by the
+				// wait. The wait's own facts come from this
+				// tick's snapshot (the editor's foreground is
+				// the exit's standing evidence) and the
+				// bridge's status file.
+				closerNowMs := time.Now().UnixMilli()
+				var act closeAction
+				var armedNow bool
+				if sessionBridgeStage.waiting && sessionBridgeStage.sessionID == c.SessionID {
+					holdingNow := bridgeHolding(sessionBridgeStage.seq)
+					switch sessionBridgeStage.poll(closerNowMs, ws.fgIsEditor, holdingNow) {
+					case bridgeStageWait:
+						act, armedNow = closeNone, false
+					case bridgeStageEvaporate:
+						// The exit is not standing: cancel
+						// the hold and resume the ordinary
+						// watch below (the tick resets the
+						// sustain on the same facts).
+						cancelBridgeHold()
+						sessionBridgeStage.standing = false
+						logf("watchdog: session %d: bridge hold (seq %d) cancelled - the editor lost the foreground during the wait; the exit is not standing", c.SessionID, sessionBridgeStage.seq)
+						act, armedNow = sessionCloser.tick(closerNowMs, c.SessionID, c.SessionState, true, sightedNow, c.RuntimeSeenUnix > 0, ws)
+					case bridgeStageProceed:
+						if holdingNow {
+							logf("watchdog: session %d: the bridge is holding (seq %d); the close proceeds", c.SessionID, sessionBridgeStage.seq)
+						} else {
+							logf("watchdog: session %d: the bridge did not report holding within %dms; the close proceeds without it", c.SessionID, bridgeHoldWaitMs)
+						}
+						act, armedNow = sessionCloser.tick(closerNowMs, c.SessionID, c.SessionState, true, sightedNow, c.RuntimeSeenUnix > 0, ws)
+					}
+				} else {
+					act, armedNow = sessionCloser.tick(closerNowMs, c.SessionID, c.SessionState, true, sightedNow, c.RuntimeSeenUnix > 0, ws)
+					if (act == closeFEC || act == closeNeverPlayed) && bridgeGateArmed(sessionDiag.bridgeOff, sessionBridge.live) {
+						// Exit detected: the hold goes FIRST.
+						// The closer is rewound to its
+						// pre-fire stage (its sustain and
+						// arming facts stand; only the fire
+						// is un-spent), the send is suppressed
+						// this tick, and the stage polls from
+						// the next tick on. When the wait
+						// ends, the resumed tick re-fires on
+						// the standing sustain and the switch
+						// below sends, unchanged.
+						seq := requestBridgeHold("")
+						sessionBridgeStage.begin(c.SessionID, seq, closerNowMs)
+						sessionCloser.stage = 0
+						sessionCloser.actionAtMs = 0
+						logf("watchdog: session %d: exit detected; bridge hold requested (seq %d) ahead of CLOSE_APP", c.SessionID, seq)
+						act = closeNone
+					}
+				}
 				if armedNow {
 					logf("watchdog: session %d: exit detector armed", c.SessionID)
 				}
@@ -1208,6 +1320,18 @@ func main() {
 				}
 			} else if sawGameAlive {
 				sawGameAlive = false
+				// FIX174: a bridge stage waiting on this
+				// session's close ends its wait here — the
+				// close it stood in front of will never be
+				// sent (the game died on its own). The hold
+				// itself stands: the bridge's own rules end
+				// it (the returning room's stamp, the cap,
+				// the disarm), and cancelling it would
+				// uncover exactly the return this death sets
+				// in motion.
+				if sessionBridgeStage.sessionID == c.SessionID {
+					sessionBridgeStage.endWait()
+				}
 				if holdW.firedForSession(c.SessionID) {
 					// HOLD-EXIT: VPX died under a fired hold —
 					// the works stand down, no return trip. The
