@@ -33,8 +33,10 @@ package main
 //	               is requested only on the detector's
 //	               confirmed fire, as in 1.1.59.
 //	               Latched per session like bridge=off.
-//	bridge=noload  no load cover: no bridge hold is
-//	               requested at a session's settle.
+//	bridge=noload  no load stand: no bridge hold is
+//	               requested at a session's launch
+//	               (FIX178; in FIX175 this key gated
+//	               the settle-time load cover).
 //	               Latched per session like bridge=off.
 //
 // bridge=off dominates the modes (no spawn, no holds
@@ -69,7 +71,7 @@ type diagState struct {
 	bridgeOff     bool // FIX174: it carries bridge=off
 	bridgeLazy    bool // FIX175: it carries bridge=lazy (spawn without --warm)
 	bridgeConfirm bool // FIX175: it carries bridge=confirm (no suspicion stage)
-	bridgeNoload  bool // FIX175: it carries bridge=noload (no load cover)
+	bridgeNoload  bool // FIX175: it carries bridge=noload (no load stand, FIX178)
 }
 
 // readDiag reads and parses the diag file in dir.

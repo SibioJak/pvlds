@@ -100,6 +100,30 @@ package main
 //     boot stamp predates the request), so the
 //     watchdog's cancel is the designed end. Seam:
 //     bridge=noload skips the cover.
+//
+// FIX178 (the field's verdict on the load cover):
+// the settle-time request is CONVICTED — a bridge
+// session CREATED inside VPX's VR bring-up killed
+// VPX in the settle window, lockstep, twice. The
+// request point moves to LAUNCH: the load hold
+// becomes the LOAD STAND, requested on the
+// session's take-up tick (the game process live,
+// before VPX's runtime is up), so the bridge's
+// session is created against the resident
+// launcher's stable session — the condition the
+// exit holds already prove — and merely STANDS at
+// the back of the queue through the load. The
+// settle-time request is removed; the cancel
+// census is unchanged in shape, now spanning the
+// whole load. The stand's request also writes
+// bridge_max_hold_ms (120 s — a slow table must
+// not hit the bridge's 45 s default mid-load);
+// every exit-hold request writes the field back
+// to 0, so an exit hold never inherits a stale
+// load value. Whether VPX's bring-up tolerates a
+// session that already EXISTS is this round's
+// field question; bridge=noload remains the
+// one-line fallback, re-gated to this road.
 
 import (
 	"encoding/json"
@@ -146,23 +170,56 @@ func bridgeExePath() string {
 	return filepath.Join(filepath.Dir(exe), "pvlds_bridge.exe")
 }
 
-// requestBridgeHold asks the bridge to hold the
-// headset now: one merged write bumping the seq,
-// standing the hold, stamping the request time (ms —
-// the bridge's release rule compares the launcher's
-// room stamp against it). cardPath is the card's face;
-// empty is the plain dark card (the FIX174 round —
-// the face is later polish). Returns the seq the
-// bridge will report against.
-func requestBridgeHold(cardPath string) (seq int64) {
+// bridgeLoadMaxHoldMs is the safety cap a LOAD
+// STAND asks the bridge to run under (FIX178): a
+// slow table's load must not hit the bridge's 45 s
+// default mid-load. Exit holds never carry it —
+// their requests write the field back to 0, which
+// the bridge reads as its default.
+const bridgeLoadMaxHoldMs = 120000
+
+// requestBridgeHoldCap is the one hold-request
+// write every road shares (FIX178): one merged
+// write bumping the seq, standing the hold,
+// stamping the request time (ms — the bridge's
+// release rule compares the launcher's room stamp
+// against it), AND setting bridge_max_hold_ms
+// deliberately — the bridge latches its safety cap
+// from the contract view at hold start, so the cap
+// must ride the same atomic write as the request
+// itself, and no hold may inherit a value an
+// earlier hold left standing. cardPath is the
+// card's face; empty is the plain dark card (the
+// FIX174 round — the face is later polish). Returns
+// the seq the bridge will report against.
+func requestBridgeHoldCap(cardPath string, maxHoldMs int64) (seq int64) {
 	writeContractMerged(func(mc *Contract) {
 		mc.BridgeHoldSeq++
 		mc.BridgeHold = true
 		mc.BridgeHoldUnixMs = time.Now().UnixMilli()
 		mc.BridgeCardPath = cardPath
+		mc.BridgeMaxHoldMs = maxHoldMs
 		seq = mc.BridgeHoldSeq
 	})
 	return seq
+}
+
+// requestBridgeHold asks the bridge to hold the
+// headset for an EXIT (the suspicion stage, the
+// closer's front stage): the bridge's own default
+// cap, written as 0 in the same write (FIX178 —
+// an exit hold never inherits a load stand's cap).
+func requestBridgeHold(cardPath string) (seq int64) {
+	return requestBridgeHoldCap(cardPath, 0)
+}
+
+// requestLoadStand asks the bridge to stand for a
+// LOAD (FIX178): the request goes out on the
+// session's take-up tick, and its cap is
+// bridgeLoadMaxHoldMs — a slow table must not hit
+// the 45 s default mid-load.
+func requestLoadStand() (seq int64) {
+	return requestBridgeHoldCap("", bridgeLoadMaxHoldMs)
 }
 
 // cancelBridgeHold clears the hold: the bridge's
@@ -437,62 +494,53 @@ func (s *bridgeSuspect) seqStanding() int64 {
 	return s.seq
 }
 
-// bridgeLoadGateArmed is the load cover's enablement
+// bridgeLoadGateArmed is the load stand's enablement
 // law, kept pure like the others: a bridge spawned,
 // the diag not off, and the diag not skipping the
-// cover (bridge=noload).
+// stand (bridge=noload — FIX178: the seam now gates
+// the launch-time request, and only that road).
 func bridgeLoadGateArmed(diagBridgeOff bool, diagBridgeNoload bool, spawned bool) bool {
 	return spawned && !diagBridgeOff && !diagBridgeNoload
 }
 
-// bridgeLoadHold is the load cover's per-session
-// state (FIX175): a hold requested at the session's
-// settle mark (runtime-up observed, the session
-// live), standing until the watchdog cancels it —
-// at the settle guard's focus lock (the designed
-// end), or on a road that ends or abandons the
-// session first (main.go carries that census where
-// the roads live). The bridge's own release rule
-// cannot fire early on a load hold: the room stamp
-// it compares against is the resident's boot stamp,
-// which predates the request — so only the cancel
-// (or the bridge's 45 s cap) ends one.
+// bridgeLoadHold is the load stand's per-session
+// state (FIX175's load cover, moved to launch by
+// FIX178): a hold requested on the session's
+// take-up tick — the watchdog's first tick with the
+// game process live, before VPX's runtime is up —
+// standing until the watchdog cancels it: at the
+// settle guard's focus lock (the designed end), or
+// on a road that ends or abandons the session first
+// (main.go carries that census where the roads
+// live). The bridge's own release rule cannot fire
+// early on a load stand: the room stamp it compares
+// against is the resident's boot stamp, which
+// predates the request — so only the cancel (or
+// the stand's own 120 s cap) ends one.
 type bridgeLoadHold struct {
-	sessionID   int
-	runtimeSeen bool  // the watchdog has observed runtime-up for this session
-	seq         int64 // the standing load hold's seq; 0 = none stands
+	sessionID int
+	seq       int64 // the standing load stand's seq; 0 = none stands
 }
 
 // sync latches the tracker onto a session, resetting
-// on a change. It returns the seq of a load hold the
-// change abandoned (its session ended without a
+// on a change. It returns the seq of a load stand
+// the change abandoned (its session ended without a
 // cancel road firing) so the caller can cancel it —
 // the census's belt-and-braces road; the named roads
-// (lock, death, disarm) normally take it first.
-func (l *bridgeLoadHold) sync(sessionID int) (abandoned int64) {
+// (lock, death, disarm) normally take it first —
+// and whether the tracker moved onto a fresh
+// session, which is the caller's one-shot cue to
+// request the new session's stand.
+func (l *bridgeLoadHold) sync(sessionID int) (abandoned int64, fresh bool) {
 	if l.sessionID == sessionID {
-		return 0
+		return 0, false
 	}
 	abandoned = l.seq
 	*l = bridgeLoadHold{sessionID: sessionID}
-	return abandoned
+	return abandoned, true
 }
 
-// noteRuntime latches the settle mark's witness half:
-// the watchdog has observed the session's runtime up.
-func (l *bridgeLoadHold) noteRuntime() {
-	l.runtimeSeen = true
-}
-
-// ready reports the request condition's tracker half:
-// the runtime stands observed and no load hold stands
-// yet. (The caller adds the session-live half — the
-// launcher's mark_live is the settle itself.)
-func (l *bridgeLoadHold) ready() bool {
-	return l.runtimeSeen && l.seq == 0
-}
-
-// begin records a requested load hold's seq.
+// begin records a requested load stand's seq.
 func (l *bridgeLoadHold) begin(seq int64) {
 	l.seq = seq
 }
@@ -510,14 +558,14 @@ func (l *bridgeLoadHold) takeSeq() int64 {
 	return seq
 }
 
-// endLoadHold performs a load hold's cancel on one
-// of the census roads (the focus lock, death in the
-// settle window, the disarm): the tracker forgets
-// the hold, and the contract's clear is written only
-// if the standing hold is still the load hold's own
-// (cancelHoldSeq — a suspicion hold requested inside
-// the settle window supersedes by seq and is not the
-// load cover's to kill). Returns the load hold's seq
+// endLoadHold performs a load stand's cancel on one
+// of the census roads (the focus lock, death during
+// the load, the disarm): the tracker forgets the
+// stand, and the contract's clear is written only
+// if the standing hold is still the stand's own
+// (cancelHoldSeq — a suspicion hold requested during
+// the load supersedes by seq and is not the load
+// stand's to kill). Returns the stand's seq
 // (0 = none stood) and whether the clear was written.
 func endLoadHold(l *bridgeLoadHold) (int64, bool) {
 	if !l.standing() {

@@ -131,7 +131,7 @@ import (
 // session header line alongside the launcher version the
 // contract carries, so a field log names both halves of the
 // pair that produced it.
-const WatchdogVersion = "1.1.62"
+const WatchdogVersion = "1.1.63"
 
 type Contract struct {
 	Version int  `json:"version"`
@@ -234,6 +234,15 @@ type Contract struct {
 	// room may never reach FOCUSED while the bridge
 	// holds the session, and the bridge's release rule
 	// only compares the stamp against BridgeHoldUnixMs).
+	// FIX178: BridgeMaxHoldMs is written deliberately
+	// on EVERY hold request — the load stand's request
+	// carries 120000 (a slow load must not hit the
+	// bridge's 45 s default mid-load), an exit hold's
+	// request carries 0 (the default) — because the
+	// bridge latches its cap from the contract view at
+	// hold start, and no hold may inherit a stale
+	// value. The launcher only round-trips the field;
+	// this process is its only originator.
 	// All six ride every merged write so neither side's
 	// saves ever drop the other's facts — a dropped
 	// field kills the design silently. Absent in
@@ -590,7 +599,7 @@ func main() {
 		sessionBridge      bridgeRun         // FIX174: the VR bridge's spawn state for this run (bridge.go)
 		sessionBridgeStage bridgeStage       // FIX174: the exit order's bridge front stage (bridge.go)
 		sessionSuspect     bridgeSuspect     // FIX175: the suspicion stage's standing hold (bridge.go)
-		sessionBridgeLoad  bridgeLoadHold    // FIX175: the load cover's standing hold (bridge.go)
+		sessionBridgeLoad  bridgeLoadHold    // FIX175/FIX178: the load stand's standing hold (bridge.go)
 	)
 
 	// FIX174: the VR bridge's spawn (bridge.go) — once,
@@ -671,13 +680,14 @@ func main() {
 		}
 		contractGoneCount = 0
 		if !c.Armed {
-			// FIX175 census: a standing load hold is
-			// cancelled on the disarm road too (the
-			// bridge would also release on the disarm
-			// itself — the cancel is the explicit end,
-			// written before this process stands down).
+			// FIX175/FIX178 census: a standing load
+			// stand is cancelled on the disarm road too
+			// (the bridge would also release on the
+			// disarm itself — the cancel is the explicit
+			// end, written before this process stands
+			// down).
 			if seq, _ := endLoadHold(&sessionBridgeLoad); seq != 0 {
-				logf("watchdog: load hold (seq %d) cancelled - the contract disarmed", seq)
+				logf("watchdog: load stand released (seq %d): the contract disarmed", seq)
 			}
 			reason := c.DisarmReason
 			if reason == "" {
@@ -890,6 +900,42 @@ func main() {
 						logf("watchdog: session %d: focus actuation: rung %d", c.SessionID, actuationRung)
 					}
 				}
+				// FIX178: the load stand (bridge.go). On
+				// the session's take-up tick — the first
+				// tick with the game process live, the
+				// header above having just latched this
+				// session's diag — the bridge hold is
+				// requested NOW, at launch, before VPX's
+				// runtime is up: the bridge creates its
+				// session against the resident launcher's
+				// stable session (the condition the exit
+				// holds prove) and stands at the back of
+				// the queue through the load, so whichever
+				// session the runtime promotes at the
+				// step-aside — VPX's own or the bridge's —
+				// the headset is covered. (FIX175's
+				// settle-time request is removed: a
+				// session CREATED inside VPX's bring-up
+				// killed VPX in the settle window.) The
+				// sync first ends any stand a previous
+				// session abandoned; the designed end is
+				// the settle guard's focus lock (the
+				// seqLogLocked case below), and the census
+				// of ends that can beat it — death during
+				// the load, disarm, supersession — cancel
+				// where those roads live (the death
+				// block, the disarm return, and the sync
+				// here).
+				abandonedStand, freshSession := sessionBridgeLoad.sync(c.SessionID)
+				if abandonedStand != 0 {
+					cancelHoldSeq(abandonedStand)
+					logf("watchdog: session %d: load stand released (seq %d): the session moved on before its hand-off completed", c.SessionID, abandonedStand)
+				}
+				if freshSession && bridgeLoadGateArmed(sessionDiag.bridgeOff, sessionDiag.bridgeNoload, sessionBridge.live) {
+					seq := requestLoadStand()
+					sessionBridgeLoad.begin(seq)
+					logf("watchdog: session %d: load stand requested at launch (seq %d) - the bridge stands through the load", c.SessionID, seq)
+				}
 				// The B2S server process sighting
 				// (b2s_sighting.go) - on the inventory tick's
 				// cadence, logged only when the fact changes:
@@ -993,39 +1039,15 @@ func main() {
 						actRuntimeMs = time.Now().UnixMilli()
 					}
 				}
-				// FIX175: the load cover (bridge.go). The
-				// settle mark on this side is the pair the
-				// block above just judged: the runtime
-				// observed up (actRuntimeMs stands for
-				// this session) and the session live (the
-				// launcher's mark_live - the settle
-				// itself). At that mark the bridge hold is
-				// requested, so whichever session presents
-				// first at the hand-off — VPX's own or
-				// the bridge's — the headset is covered
-				// through the resident's step-aside. The
-				// designed end is the settle guard's focus
-				// lock (the seqLogLocked case below); the
-				// census of ends that can beat it — death
-				// in this window, disarm, supersession —
-				// cancel where those roads live (the
-				// death block, the disarm return, and the
-				// sync here, which catches a session that
-				// moved on under a standing hold).
-				if abandoned := sessionBridgeLoad.sync(c.SessionID); abandoned != 0 {
-					cancelHoldSeq(abandoned)
-					logf("watchdog: session %d: load hold (seq %d) cancelled - the session moved on before its hand-off completed", c.SessionID, abandoned)
-				}
-				if bridgeLoadGateArmed(sessionDiag.bridgeOff, sessionDiag.bridgeNoload, sessionBridge.live) {
-					if actRuntimeSession == c.SessionID && actRuntimeMs != 0 {
-						sessionBridgeLoad.noteRuntime()
-					}
-					if c.SessionState == "live" && sessionBridgeLoad.ready() {
-						seq := requestBridgeHold("")
-						sessionBridgeLoad.begin(seq)
-						logf("watchdog: session %d: load hold requested (seq %d) at the settle - the bridge covers the hand-off beat", c.SessionID, seq)
-					}
-				}
+				// (FIX175's load cover stood here: a
+				// bridge hold requested at this settle
+				// mark. FIX178 removes it — a session
+				// created inside VPX's bring-up killed
+				// VPX in the settle window. The load
+				// stand is requested at LAUNCH instead;
+				// the wiring lives at the session's
+				// take-up tick, beside the header. No
+				// request is written at the settle.)
 				// The hand-off tick (focus.go): the first tick
 				// the session is live with the supervising
 				// launcher observed gone. The sequence
@@ -1163,13 +1185,13 @@ func main() {
 						}
 						logf("watchdog: session %d: focus not delivered - the player window holds the foreground, but its thread focus stayed on %s after %d %s", c.SessionID, playerFocusDesc(ws), focusMaxAttempts, attemptsWord)
 					case seqLogLocked:
-						// FIX175: the focus lock is the load
-						// cover's designed end — the player
-						// window holds the foreground, the
-						// hand-off has landed, the bridge
-						// steps aside.
+						// FIX175/FIX178: the focus lock is
+						// the load stand's designed end —
+						// VPX is presenting, the hand-off
+						// has landed, the bridge steps
+						// aside.
 						if seq, _ := endLoadHold(&sessionBridgeLoad); seq != 0 {
-							logf("watchdog: session %d: load hold (seq %d) cancelled - the settle guard locked focus on the player window; the bridge steps aside", c.SessionID, seq)
+							logf("watchdog: session %d: load stand released (seq %d): focus locked - VPX is presenting; the bridge steps aside", c.SessionID, seq)
 						}
 						if sessionFocus.settleLockUsed() {
 							logf("watchdog: session %d: focus locked - the player window (%q) holds the foreground (settle guard: locked %.1fs after runtime-up, %d grabs answered)", c.SessionID, sessionFocus.playerClass(), float64(sessionFocus.settleLockElapsed())/1000, sessionFocus.settleAssertCount())
@@ -1437,9 +1459,9 @@ func main() {
 				}
 			} else if sawGameAlive {
 				sawGameAlive = false
-				// FIX175 census: a load hold standing at
-				// the game's death stood in the settle
-				// window (the lock never landed) — the
+				// FIX175/FIX178 census: a load stand
+				// standing at the game's death spans the
+				// load (the lock never landed) — the
 				// session it covered is over, on every
 				// road below alike (the failed-load mark,
 				// the return signal, the relaunch, the
@@ -1450,7 +1472,7 @@ func main() {
 				// this death sets in motion — see the
 				// FIX174 note below.)
 				if seq, _ := endLoadHold(&sessionBridgeLoad); seq != 0 {
-					logf("watchdog: session %d: load hold (seq %d) cancelled - the game died in the settle window", c.SessionID, seq)
+					logf("watchdog: session %d: load stand released (seq %d): the game died during the load", c.SessionID, seq)
 				}
 				// FIX174: a bridge stage waiting on this
 				// session's close ends its wait here — the

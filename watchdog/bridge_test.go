@@ -325,7 +325,10 @@ func TestBridgeStageWiringTimeout(t *testing.T) {
 }
 
 // ---- FIX175 legs: warm spawn, the suspicion stage,
-// the load cover, and the diag mode seams. ----
+// the load cover, and the diag mode seams. (FIX178
+// moves the load cover's request to launch — the
+// load stand — and adds the max-hold discipline
+// legs below the lifecycle leg.) ----
 
 // Leg: the spawn command line — the contract path,
 // the watchdog pid, and --warm present exactly when
@@ -574,40 +577,53 @@ func TestBridgeSuspicionEvaporation(t *testing.T) {
 	}
 }
 
-// Leg: the load cover's lifecycle in main.go's
-// sequence — the tracker half of the settle mark
-// (no request before the runtime stands observed),
-// the request standing in the contract, and the
-// census cancels: the focus lock's end, the death
-// road's, the disarm's (all the same endLoadHold),
-// the supersession precision (a suspicion hold that
-// bumped the seq inside the settle window is not
-// the load cover's to kill), and the sync's
+// Leg: the load stand's lifecycle in main.go's
+// sequence (FIX178) — the take-up tick's sync (fresh
+// exactly once per session), the request AT LAUNCH
+// standing in the contract with its 120 s cap, NO
+// request at the settle mark (the FIX175 road is
+// gone: the post-take-up ticks move nothing), and
+// the census cancels: the focus lock's end, the
+// death road's, the disarm's (all the same
+// endLoadHold), the supersession precision (a
+// suspicion hold that bumped the seq during the
+// load is not the stand's to kill), and the sync's
 // abandoned-seq cancel.
 func TestBridgeLoadHoldLifecycle(t *testing.T) {
 	swapBridgeContract(t, bridgeSeed)
 	var lh bridgeLoadHold
 
-	// The settle mark's tracker half: nothing before
-	// the runtime stands observed.
-	if ab := lh.sync(5); ab != 0 {
-		t.Fatalf("the first sync abandoned seq %d, want 0", ab)
+	// The take-up tick: the sync latches the session
+	// and reports it fresh — the caller's one-shot
+	// cue. A second sync on the same session is
+	// neither fresh nor abandoning.
+	if ab, fresh := lh.sync(5); ab != 0 || !fresh {
+		t.Fatalf("the take-up sync = (%d, %v), want (0, true)", ab, fresh)
 	}
-	if lh.ready() {
-		t.Fatal("ready before the runtime was observed")
+	if ab, fresh := lh.sync(5); ab != 0 || fresh {
+		t.Fatalf("the second sync = (%d, %v), want (0, false)", ab, fresh)
 	}
-	lh.noteRuntime()
-	if !lh.ready() {
-		t.Fatal("not ready with the runtime observed and no hold standing")
-	}
-	// The request (main.go's sequence at the settle).
-	seq := requestBridgeHold("")
+	// The request at launch (main.go's sequence,
+	// gate armed): the stand stands with its cap.
+	seq := requestLoadStand()
 	lh.begin(seq)
-	if c := readBridgeContract(t); !c.BridgeHold || c.BridgeHoldSeq != seq {
-		t.Fatalf("the load hold does not stand: %+v", c)
+	c := readBridgeContract(t)
+	if !c.BridgeHold || c.BridgeHoldSeq != seq {
+		t.Fatalf("the load stand does not stand: %+v", c)
 	}
-	if lh.ready() {
-		t.Fatal("ready while a load hold stands")
+	if c.BridgeMaxHoldMs != bridgeLoadMaxHoldMs {
+		t.Fatalf("the load stand's cap = %d, want %d written with the request", c.BridgeMaxHoldMs, bridgeLoadMaxHoldMs)
+	}
+	// The settle mark: NO request is written there
+	// any more. The ticks past the take-up sync to
+	// the same session (not fresh) and the contract
+	// stands exactly as the launch request left it —
+	// same seq, same request stamp.
+	if ab, fresh := lh.sync(5); ab != 0 || fresh {
+		t.Fatalf("the settle-tick sync = (%d, %v), want (0, false)", ab, fresh)
+	}
+	if c2 := readBridgeContract(t); c2.BridgeHoldSeq != seq || c2.BridgeHoldUnixMs != c.BridgeHoldUnixMs || !c2.BridgeHold {
+		t.Fatalf("a request was written at the settle: before %+v, after %+v", c, c2)
 	}
 	// The focus lock's cancel (the designed end).
 	if got, wrote := endLoadHold(&lh); got != seq || !wrote {
@@ -617,20 +633,22 @@ func TestBridgeLoadHoldLifecycle(t *testing.T) {
 		t.Fatalf("the lock's cancel did not clear the hold: %+v", c)
 	}
 	// The death road's cancel: same shape, next session.
-	lh.sync(6)
-	lh.noteRuntime()
-	seq = requestBridgeHold("")
+	if _, fresh := lh.sync(6); !fresh {
+		t.Fatal("session 6's take-up was not fresh")
+	}
+	seq = requestLoadStand()
 	lh.begin(seq)
 	if got, wrote := endLoadHold(&lh); got != seq || !wrote {
 		t.Fatalf("the death road's endLoadHold = (%d, %v), want (%d, true)", got, wrote, seq)
 	}
 	// The supersession precision: a suspicion request
-	// inside the settle window bumps the seq; the load
-	// cover's end then clears NOTHING (the standing
-	// hold is the suspicion's, ended by its own law).
-	lh.sync(7)
-	lh.noteRuntime()
-	seq = requestBridgeHold("")
+	// during the load bumps the seq; the stand's end
+	// then clears NOTHING (the standing hold is the
+	// suspicion's, ended by its own law).
+	if _, fresh := lh.sync(7); !fresh {
+		t.Fatal("session 7's take-up was not fresh")
+	}
+	seq = requestLoadStand()
 	lh.begin(seq)
 	suspectSeq := requestBridgeHold("")
 	if suspectSeq == seq {
@@ -640,28 +658,68 @@ func TestBridgeLoadHoldLifecycle(t *testing.T) {
 		t.Fatalf("the superseded endLoadHold = (%d, %v), want (%d, false)", got, wrote, seq)
 	}
 	if c := readBridgeContract(t); !c.BridgeHold || c.BridgeHoldSeq != suspectSeq {
-		t.Fatalf("the load cancel killed the suspicion's hold: %+v", c)
+		t.Fatalf("the stand's cancel killed the suspicion's hold: %+v", c)
 	}
 	cancelBridgeHold() // the suspicion's own road, for a clean sheet
 	// The sync's abandoned road: a session that moves
-	// on under a standing load hold leaves its seq for
+	// on under a standing stand leaves its seq for
 	// the caller to cancel by number.
-	lh.sync(8)
-	lh.noteRuntime()
-	seq = requestBridgeHold("")
+	if _, fresh := lh.sync(8); !fresh {
+		t.Fatal("session 8's take-up was not fresh")
+	}
+	seq = requestLoadStand()
 	lh.begin(seq)
-	ab := lh.sync(9)
-	if ab != seq {
-		t.Fatalf("the sync abandoned %d, want the standing %d", ab, seq)
+	ab, fresh := lh.sync(9)
+	if ab != seq || !fresh {
+		t.Fatalf("the sync = (%d, %v), want the standing (%d, true)", ab, fresh, seq)
 	}
 	if !cancelHoldSeq(ab) {
-		t.Fatal("cancelHoldSeq did not clear the abandoned hold")
+		t.Fatal("cancelHoldSeq did not clear the abandoned stand")
 	}
 	if c := readBridgeContract(t); c.BridgeHold {
-		t.Fatalf("the abandoned hold still stands: %+v", c)
+		t.Fatalf("the abandoned stand still stands: %+v", c)
 	}
-	if lh.ready() || lh.standing() {
+	if lh.standing() {
 		t.Fatal("the tracker did not reset onto the new session")
+	}
+}
+
+// Leg (FIX178): the bridge_max_hold_ms discipline —
+// every hold request writes the field deliberately,
+// because the bridge latches its cap from the
+// contract at hold start. A load stand's request
+// carries the 120 s cap; an exit request zeroes a
+// stale load value (the bridge reads 0 as its 45 s
+// default), so an exit hold never inherits one.
+func TestBridgeMaxHoldDiscipline(t *testing.T) {
+	swapBridgeContract(t, `{
+		"version": 2,
+		"armed": true,
+		"session_id": 5,
+		"session_state": "live",
+		"bridge_max_hold_ms": 120000
+	}`)
+	// A stale load cap stands in the file; an exit
+	// request must not leave it for the bridge to
+	// latch onto the exit hold.
+	requestBridgeHold("")
+	if c := readBridgeContract(t); c.BridgeMaxHoldMs != 0 {
+		t.Fatalf("the exit request left the cap at %d, want 0 (the bridge's default)", c.BridgeMaxHoldMs)
+	}
+	// A load stand's request writes its cap in the
+	// same write that stands the hold.
+	seq := requestLoadStand()
+	c := readBridgeContract(t)
+	if !c.BridgeHold || c.BridgeHoldSeq != seq || c.BridgeMaxHoldMs != bridgeLoadMaxHoldMs {
+		t.Fatalf("the load stand did not carry its cap: %+v", c)
+	}
+	if bridgeLoadMaxHoldMs != 120000 {
+		t.Fatalf("the load cap = %d, want 120000 (the brief's 120 s)", bridgeLoadMaxHoldMs)
+	}
+	// And an exit request after it zeroes it again.
+	requestBridgeHold("")
+	if c := readBridgeContract(t); c.BridgeMaxHoldMs != 0 {
+		t.Fatalf("the exit request after a load stand left the cap at %d, want 0", c.BridgeMaxHoldMs)
 	}
 }
 
