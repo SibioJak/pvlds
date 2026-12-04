@@ -131,7 +131,7 @@ import (
 // session header line alongside the launcher version the
 // contract carries, so a field log names both halves of the
 // pair that produced it.
-const WatchdogVersion = "1.1.63"
+const WatchdogVersion = "1.1.64"
 
 type Contract struct {
 	Version int  `json:"version"`
@@ -600,6 +600,7 @@ func main() {
 		sessionBridgeStage bridgeStage       // FIX174: the exit order's bridge front stage (bridge.go)
 		sessionSuspect     bridgeSuspect     // FIX175: the suspicion stage's standing hold (bridge.go)
 		sessionBridgeLoad  bridgeLoadHold    // FIX175/FIX178: the load stand's standing hold (bridge.go)
+		sessionRecycle     bridgeRecycle     // FIX179: the bridge recycle latch (bridge.go)
 	)
 
 	// FIX174: the VR bridge's spawn (bridge.go) — once,
@@ -615,13 +616,21 @@ func main() {
 	// session creation); the diag's bridge=lazy,
 	// decided by the same run-start read, restores the
 	// 1.1.59 cold spawn.
+	// FIX179: the spawn goes through the start census
+	// (bridge.go's prepareAtStart): a bridge a previous
+	// incarnation left behind is adopted when its
+	// status proves it awake and cleared when wedged,
+	// before any spawn — a parked bridge (session
+	// 538's shape) must not inherit this run's holds.
+	// bridge=off stands the whole duty down, census
+	// included: no spawn, no holds, no recycling.
 	if runDiag := readDiag(cdir); runDiag.bridgeOff {
 		logf("watchdog: bridge: off (pvlds_diag.txt) - no bridge this run; the exit order is 1.1.58's")
 	} else {
 		if runDiag.bridgeLazy {
 			logf("watchdog: bridge: lazy (pvlds_diag.txt) - the bridge cold-starts its OpenXR instance at the first hold (the 1.1.59 spawn)")
 		}
-		sessionBridge.ensureSpawned(!runDiag.bridgeLazy)
+		sessionBridge.prepareAtStart(!runDiag.bridgeLazy)
 	}
 
 	relaunch := func(c *Contract, why string) {
@@ -685,7 +694,12 @@ func main() {
 			// (the bridge would also release on the
 			// disarm itself — the cancel is the explicit
 			// end, written before this process stands
-			// down).
+			// down). FIX179: no recycle is asked here —
+			// this process is itself standing down, and
+			// the bridge exits on the disarm (and on
+			// this process's death) by its own rules;
+			// the next run's start census judges
+			// whatever it leaves behind.
 			if seq, _ := endLoadHold(&sessionBridgeLoad); seq != 0 {
 				logf("watchdog: load stand released (seq %d): the contract disarmed", seq)
 			}
@@ -696,6 +710,31 @@ func main() {
 			logf("watchdog: contract disarmed (%s); standing down", reason)
 			return
 		}
+		// FIX179: the bridge hold-end observer and the
+		// recycle service (bridge.go). The observer
+		// closes out the holds the BRIDGE ended on its
+		// own (the room stamp, the cap, a lost runtime)
+		// against the three trackers; every end it
+		// closes asks the recycle. The service then
+		// performs a latched recycle when the gate is
+		// clear — no hold wanted anywhere — so the
+		// recycle lands while the table plays or the
+		// room stands, and any hold the session duties
+		// below request later this same tick is served
+		// by the fresh bridge. The gate's contract bit
+		// is re-read here — this tick's c may predate
+		// the observer's clears.
+		for _, end := range observeBridgeEnds(&sessionBridgeLoad, &sessionBridgeStage, &sessionSuspect) {
+			logf("watchdog: session %d: %s (seq %d) ended at the bridge: %s", c.SessionID, end.kind, end.seq, end.why)
+			sessionRecycle.ask("a hold ended at the bridge (the " + end.kind + ")")
+		}
+		gateHold := c.BridgeHold
+		if fresh, ferr := readContract(); ferr == nil {
+			gateHold = fresh.BridgeHold
+		}
+		sessionRecycle.service(&sessionBridge, bridgeRecycleClear(gateHold,
+			sessionBridgeStage.waiting, sessionBridgeStage.standing,
+			sessionSuspect.standing, sessionBridgeLoad.standing()))
 		now := time.Now().Unix()
 		sessionActive := c.SessionState == "loading" || c.SessionState == "live"
 		// FIX155: the name window's resident trigger
@@ -928,8 +967,23 @@ func main() {
 				// here).
 				abandonedStand, freshSession := sessionBridgeLoad.sync(c.SessionID)
 				if abandonedStand != 0 {
-					cancelHoldSeq(abandonedStand)
+					wrote := cancelHoldSeq(abandonedStand)
 					logf("watchdog: session %d: load stand released (seq %d): the session moved on before its hand-off completed", c.SessionID, abandonedStand)
+					if wrote {
+						// FIX179: the recycle rides BEFORE
+						// the fresh session's stand request
+						// below — the one road that recycles
+						// inline instead of through the
+						// latch. The bridge that stood the
+						// abandoned stand may be parked
+						// inside it (its focus lock never
+						// landed); the new session's stand
+						// must be requested from a bridge
+						// that has never been parked, and
+						// the latch's next-tick service
+						// would be one request too late.
+						sessionBridge.recycleNow("the session moved on under a standing load stand")
+					}
 				}
 				if freshSession && bridgeLoadGateArmed(sessionDiag.bridgeOff, sessionDiag.bridgeNoload, sessionBridge.live) {
 					seq := requestLoadStand()
@@ -1192,6 +1246,13 @@ func main() {
 						// aside.
 						if seq, _ := endLoadHold(&sessionBridgeLoad); seq != 0 {
 							logf("watchdog: session %d: load stand released (seq %d): focus locked - VPX is presenting; the bridge steps aside", c.SessionID, seq)
+							// FIX179: the stand has ended; the
+							// bridge that stood it has now held
+							// a session up to another app's
+							// focus — the recycle latch is
+							// asked, and the service replaces
+							// the bridge while the table plays.
+							sessionRecycle.ask("the load stand released at the focus lock")
 						}
 						if sessionFocus.settleLockUsed() {
 							logf("watchdog: session %d: focus locked - the player window (%q) holds the foreground (settle guard: locked %.1fs after runtime-up, %d grabs answered)", c.SessionID, sessionFocus.playerClass(), float64(sessionFocus.settleLockElapsed())/1000, sessionFocus.settleAssertCount())
@@ -1305,7 +1366,7 @@ func main() {
 				var armedNow bool
 				closerTicked := false // FIX175: the suspicion stage below feeds only on ticks the closer consumed
 				if sessionBridgeStage.waiting && sessionBridgeStage.sessionID == c.SessionID {
-					holdingNow := bridgeHolding(sessionBridgeStage.seq)
+					holdingNow := sessionBridge.holding(sessionBridgeStage.seq)
 					switch sessionBridgeStage.poll(closerNowMs, ws.fgIsEditor, holdingNow) {
 					case bridgeStageWait:
 						act, armedNow = closeNone, false
@@ -1317,6 +1378,9 @@ func main() {
 						cancelBridgeHold()
 						sessionBridgeStage.standing = false
 						logf("watchdog: session %d: bridge hold (seq %d) cancelled - the editor lost the foreground during the wait; the exit is not standing", c.SessionID, sessionBridgeStage.seq)
+						// FIX179: the hold has ended on this
+						// road — the recycle latch is asked.
+						sessionRecycle.ask("the exit hold was cancelled in the wait")
 						act, armedNow = sessionCloser.tick(closerNowMs, c.SessionID, c.SessionState, true, sightedNow, c.RuntimeSeenUnix > 0, ws)
 						closerTicked = true
 					case bridgeStageProceed:
@@ -1324,6 +1388,25 @@ func main() {
 							logf("watchdog: session %d: the bridge is holding (seq %d); the close proceeds", c.SessionID, sessionBridgeStage.seq)
 						} else {
 							logf("watchdog: session %d: the bridge did not report holding within %dms; the close proceeds without it", c.SessionID, bridgeHoldWaitMs)
+							// FIX179: the timeout is a hold
+							// end on this side too (the
+							// brief's census names it): the
+							// bridge never reported holding —
+							// it may be parked deaf, session
+							// 538's shape exactly — so the
+							// standing hold is closed out
+							// seq-precisely and the recycle
+							// is asked; the fresh bridge is
+							// awake for the next episode.
+							// (The holding-proceed road above
+							// is untouched: a hold the bridge
+							// IS presenting stands until the
+							// bridge's own rules end it, and
+							// the observer recycles after it.)
+							if cancelHoldSeq(sessionBridgeStage.seq) {
+								sessionRecycle.ask("the bridge did not report holding")
+							}
+							sessionBridgeStage.standing = false
 						}
 						act, armedNow = sessionCloser.tick(closerNowMs, c.SessionID, c.SessionState, true, sightedNow, c.RuntimeSeenUnix > 0, ws)
 						closerTicked = true
@@ -1383,6 +1466,9 @@ func main() {
 						logf("watchdog: session %d: exit suspected; bridge hold requested (seq %d) ahead of the detector's confirmation", c.SessionID, sessionSuspect.seqStanding())
 					case suspectCancelled:
 						logf("watchdog: session %d: the suspicion evaporated; bridge hold cancelled - the closer resumes its ordinary watch", c.SessionID)
+						// FIX179: the hold has ended on this
+						// road — the recycle latch is asked.
+						sessionRecycle.ask("the suspicion hold was cancelled")
 					}
 				}
 				if armedNow {
@@ -1473,6 +1559,14 @@ func main() {
 				// FIX174 note below.)
 				if seq, _ := endLoadHold(&sessionBridgeLoad); seq != 0 {
 					logf("watchdog: session %d: load stand released (seq %d): the game died during the load", c.SessionID, seq)
+					// FIX179: the stand has ended on this
+					// road too — the recycle latch is asked;
+					// the service replaces the bridge once
+					// no hold is wanted (a suspicion or
+					// exit-stage hold standing for the
+					// return defers it past that hold's own
+					// end, by the gate's law).
+					sessionRecycle.ask("the load stand released at the game's death")
 				}
 				// FIX174: a bridge stage waiting on this
 				// session's close ends its wait here — the

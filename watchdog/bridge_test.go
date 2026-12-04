@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -136,7 +137,7 @@ func TestBridgeHoldRequestHoldingCancel(t *testing.T) {
 	if !c.BridgeHold || c.BridgeHoldSeq != 1 || c.BridgeHoldUnixMs <= 0 || c.BridgeCardPath != "" {
 		t.Fatalf("the hold did not stand as requested: %+v", c)
 	}
-	if bridgeHolding(seq) {
+	if bridgeHolding(seq, 99) {
 		t.Fatal("holding with no status file at all")
 	}
 	status := func(body string) {
@@ -145,15 +146,15 @@ func TestBridgeHoldRequestHoldingCancel(t *testing.T) {
 		}
 	}
 	status(`{"state": "starting", "hold_seq": 1, "why": "session created", "pid": 99, "updated_unix_ms": 1}`)
-	if bridgeHolding(seq) {
+	if bridgeHolding(seq, 99) {
 		t.Fatal("holding on a starting status")
 	}
 	status(`{"state": "holding", "hold_seq": 2, "why": "first frame submitted", "pid": 99, "updated_unix_ms": 2}`)
-	if bridgeHolding(seq) {
+	if bridgeHolding(seq, 99) {
 		t.Fatal("holding on another seq's status")
 	}
 	status(`{"state": "holding", "hold_seq": 1, "why": "first frame submitted", "pid": 99, "updated_unix_ms": 3}`)
-	if !bridgeHolding(seq) {
+	if !bridgeHolding(seq, 99) {
 		t.Fatal("not holding on this seq's holding status")
 	}
 	seq2 := requestBridgeHold(`C:\cards\pharaoh.png`)
@@ -282,7 +283,7 @@ func TestBridgeStageWiring(t *testing.T) {
 		t.Fatalf("the hold does not stand ahead of the send: %+v", c)
 	}
 	// The stage waits; the closer is not ticked.
-	if got := stage.poll(fireMs+400, true, bridgeHolding(seq)); got != bridgeStageWait {
+	if got := stage.poll(fireMs+400, true, bridgeHolding(seq, 99)); got != bridgeStageWait {
 		t.Fatalf("the stage's first poll = %v, want wait", got)
 	}
 	// The bridge reports holding for the seq.
@@ -290,7 +291,7 @@ func TestBridgeStageWiring(t *testing.T) {
 		[]byte(`{"state": "holding", "hold_seq": `+strconv.FormatInt(seq, 10)+`, "why": "first frame submitted", "pid": 99, "updated_unix_ms": 4}`), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if got := stage.poll(fireMs+800, true, bridgeHolding(seq)); got != bridgeStageProceed {
+	if got := stage.poll(fireMs+800, true, bridgeHolding(seq, 99)); got != bridgeStageProceed {
 		t.Fatalf("the holding poll = %v, want proceed", got)
 	}
 	// The resumed tick re-fires the close at once (the
@@ -313,10 +314,10 @@ func TestBridgeStageWiringTimeout(t *testing.T) {
 	stage.begin(5, seq, fireMs)
 	cl.stage = 0
 	cl.actionAtMs = 0
-	if got := stage.poll(fireMs+bridgeHoldWaitMs-1, true, bridgeHolding(seq)); got != bridgeStageWait {
+	if got := stage.poll(fireMs+bridgeHoldWaitMs-1, true, bridgeHolding(seq, 99)); got != bridgeStageWait {
 		t.Fatalf("the pre-deadline poll = %v, want wait", got)
 	}
-	if got := stage.poll(fireMs+bridgeHoldWaitMs, true, bridgeHolding(seq)); got != bridgeStageProceed {
+	if got := stage.poll(fireMs+bridgeHoldWaitMs, true, bridgeHolding(seq, 99)); got != bridgeStageProceed {
 		t.Fatalf("the deadline poll = %v, want proceed", got)
 	}
 	if act, _ := cl.tick(fireMs+bridgeHoldWaitMs, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeFEC {
@@ -515,14 +516,14 @@ func TestBridgeSuspicionWiring(t *testing.T) {
 	stage.begin(5, seq, 2400)
 	cl.stage = 0
 	cl.actionAtMs = 0
-	if got := stage.poll(2800, true, bridgeHolding(seq)); got != bridgeStageWait {
+	if got := stage.poll(2800, true, bridgeHolding(seq, 99)); got != bridgeStageWait {
 		t.Fatalf("the stage's first poll = %v, want wait", got)
 	}
 	if err := os.WriteFile(bridgeStatusPath(),
 		[]byte(`{"state": "holding", "hold_seq": 1, "why": "first frame submitted", "pid": 99, "updated_unix_ms": 4}`), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if got := stage.poll(3200, true, bridgeHolding(seq)); got != bridgeStageProceed {
+	if got := stage.poll(3200, true, bridgeHolding(seq, 99)); got != bridgeStageProceed {
 		t.Fatalf("the holding poll = %v, want proceed", got)
 	}
 	if act, _ := cl.tick(3200, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeFEC {
@@ -738,7 +739,7 @@ func TestBridgeStageWiringEvaporation(t *testing.T) {
 	stage.begin(5, seq, fireMs)
 	cl.stage = 0
 	cl.actionAtMs = 0
-	if got := stage.poll(fireMs+400, false, bridgeHolding(seq)); got != bridgeStageEvaporate {
+	if got := stage.poll(fireMs+400, false, bridgeHolding(seq, 99)); got != bridgeStageEvaporate {
 		t.Fatalf("the evaporation poll = %v, want evaporate", got)
 	}
 	cancelBridgeHold()
@@ -757,5 +758,331 @@ func TestBridgeStageWiringEvaporation(t *testing.T) {
 	}
 	if act, _ := cl.tick(fireMs+800+editorForegroundSustainMs+100, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeFEC {
 		t.Fatalf("the fresh sustain's completion = %v, want closeFEC (a later exit is a new episode)", act)
+	}
+}
+
+// ---- FIX179 legs: the recycle — the stale-status
+// guard, the hold-end observer, the recycle gate and
+// latch, the start census's law, and the recycle
+// mechanics against real processes. ----
+
+// Leg (FIX179): the stale-status guard — a status
+// counts as holding only when it names the bridge
+// process the reader answers for. The recycled-away
+// process's last status (the file stands exactly as
+// it left it until the replacement writes its own)
+// must never satisfy a new hold's wait; a status not
+// yet written reads as not-holding.
+func TestBridgeHoldingStalePID(t *testing.T) {
+	swapBridgeContract(t, bridgeSeed)
+	status := func(body string) {
+		if err := os.WriteFile(bridgeStatusPath(), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// No status file at all: not holding, any pid.
+	if bridgeHolding(1, 99) {
+		t.Fatal("holding with no status file at all")
+	}
+	status(`{"state": "holding", "hold_seq": 1, "why": "first frame submitted", "pid": 99, "updated_unix_ms": 3}`)
+	if !bridgeHolding(1, 99) {
+		t.Fatal("not holding on the current bridge's own holding status")
+	}
+	// The same file, read for a run whose bridge is a
+	// DIFFERENT process (the recycle's replacement):
+	// the dead process's word is void.
+	if bridgeHolding(1, 100) {
+		t.Fatal("holding on a recycled-away process's status (pid 99, the run's bridge is 100)")
+	}
+	// No pid discipline (pid 0) keeps the plain law.
+	if !bridgeHolding(1, 0) {
+		t.Fatal("pid 0 must impose no pid discipline")
+	}
+	// The run's own reading, through bridgeRun.
+	if !(&bridgeRun{pid: 99}).holding(1) {
+		t.Fatal("bridgeRun.holding lost the current bridge's status")
+	}
+	if (&bridgeRun{pid: 100}).holding(1) {
+		t.Fatal("bridgeRun.holding accepted the recycled-away bridge's status")
+	}
+	// The file removed (not yet written by the fresh
+	// bridge): not holding.
+	if err := os.Remove(bridgeStatusPath()); err != nil {
+		t.Fatal(err)
+	}
+	if bridgeHolding(1, 100) {
+		t.Fatal("holding on a not-yet-written status")
+	}
+}
+
+// Leg (FIX179): the observer's reading law — a hold
+// is over at the bridge when the status carries its
+// seq in a post-hold state; a hold in force, another
+// seq's story, and the seq-0 start write end nothing.
+func TestBridgeStatusEndsHold(t *testing.T) {
+	for _, state := range []string{"idle", "failed", "exited"} {
+		if !bridgeStatusEndsHold(bridgeStatus{State: state, HoldSeq: 7}, 7) {
+			t.Fatalf("state %q for the seq must end the hold", state)
+		}
+	}
+	for _, state := range []string{"starting", "holding", ""} {
+		if bridgeStatusEndsHold(bridgeStatus{State: state, HoldSeq: 7}, 7) {
+			t.Fatalf("state %q is a hold in force and must end nothing", state)
+		}
+	}
+	if bridgeStatusEndsHold(bridgeStatus{State: "idle", HoldSeq: 8}, 7) {
+		t.Fatal("another seq's end must not end this hold")
+	}
+	if bridgeStatusEndsHold(bridgeStatus{State: "idle", HoldSeq: 0}, 0) {
+		t.Fatal("the seq-0 start write must end nothing")
+	}
+}
+
+// Leg (FIX179, the wiring): the hold-end observer
+// closes out the ends the bridge wrote itself —
+// the tracker forgets, the contract's hold clears
+// seq-precisely, the end is reported with the
+// bridge's own why — for each of the three
+// trackers; a hold still in force ends nothing,
+// and a stage still WAITING on its seq is skipped
+// (its poll and deadline own that window).
+func TestObserveBridgeEnds(t *testing.T) {
+	swapBridgeContract(t, bridgeSeed)
+	var load bridgeLoadHold
+	var stage bridgeStage
+	var suspect bridgeSuspect
+	status := func(body string) {
+		if err := os.WriteFile(bridgeStatusPath(), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A status for a hold nobody tracks ends nothing.
+	status(`{"state": "idle", "hold_seq": 9, "why": "released: safety cap", "pid": 99, "updated_unix_ms": 1}`)
+	if ends := observeBridgeEnds(&load, &stage, &suspect); len(ends) != 0 {
+		t.Fatalf("an untracked seq ended: %+v", ends)
+	}
+	// The load stand, ended at the bridge by its cap.
+	if _, fresh := load.sync(5); !fresh {
+		t.Fatal("session 5's take-up was not fresh")
+	}
+	seq := requestLoadStand()
+	load.begin(seq)
+	// Still in force at the bridge: nothing ends.
+	status(`{"state": "holding", "hold_seq": ` + strconv.FormatInt(seq, 10) + `, "why": "first frame submitted", "pid": 99, "updated_unix_ms": 2}`)
+	if ends := observeBridgeEnds(&load, &stage, &suspect); len(ends) != 0 {
+		t.Fatalf("a standing hold ended: %+v", ends)
+	}
+	status(`{"state": "idle", "hold_seq": ` + strconv.FormatInt(seq, 10) + `, "why": "released: safety cap", "pid": 99, "updated_unix_ms": 3}`)
+	ends := observeBridgeEnds(&load, &stage, &suspect)
+	if len(ends) != 1 || ends[0].seq != seq || ends[0].kind != "load stand" || ends[0].why != "released: safety cap" {
+		t.Fatalf("the stand's bridge-side end = %+v, want the one cap end with the bridge's why", ends)
+	}
+	if load.standing() {
+		t.Fatal("the tracker still stands the ended stand")
+	}
+	if c := readBridgeContract(t); c.BridgeHold {
+		t.Fatalf("the observer did not clear the finished stand from the contract (a fresh bridge would resurrect it): %+v", c)
+	}
+	// The same status read again: nothing left to end.
+	if ends := observeBridgeEnds(&load, &stage, &suspect); len(ends) != 0 {
+		t.Fatalf("the ended stand ended twice: %+v", ends)
+	}
+	// The exit hold: while the stage WAITS, the
+	// observer skips its seq; once the wait is over
+	// (here, the session died under it — endWait),
+	// the bridge's room-stamp end closes it out.
+	seq = requestBridgeHold("")
+	stage.begin(5, seq, 1000)
+	status(`{"state": "idle", "hold_seq": ` + strconv.FormatInt(seq, 10) + `, "why": "released: room focused", "pid": 99, "updated_unix_ms": 4}`)
+	if ends := observeBridgeEnds(&load, &stage, &suspect); len(ends) != 0 {
+		t.Fatalf("the observer ended a hold the stage is still waiting on: %+v", ends)
+	}
+	stage.endWait()
+	ends = observeBridgeEnds(&load, &stage, &suspect)
+	if len(ends) != 1 || ends[0].seq != seq || ends[0].kind != "exit hold" || ends[0].why != "released: room focused" {
+		t.Fatalf("the exit hold's bridge-side end = %+v, want the one room-stamp end", ends)
+	}
+	if stage.standing {
+		t.Fatal("the stage still stands the ended exit hold")
+	}
+	if c := readBridgeContract(t); c.BridgeHold {
+		t.Fatalf("the observer did not clear the finished exit hold: %+v", c)
+	}
+	// The suspicion hold covering a return, ended by
+	// the room stamp: the tracker resets whole.
+	if ev := suspect.observe(5, true); ev != suspectRequested {
+		t.Fatalf("the suspicion event = %v, want requested", ev)
+	}
+	seq = suspect.seqStanding()
+	status(`{"state": "idle", "hold_seq": ` + strconv.FormatInt(seq, 10) + `, "why": "released: room focused", "pid": 99, "updated_unix_ms": 5}`)
+	ends = observeBridgeEnds(&load, &stage, &suspect)
+	if len(ends) != 1 || ends[0].seq != seq || ends[0].kind != "suspicion hold" {
+		t.Fatalf("the suspicion hold's bridge-side end = %+v, want the one end", ends)
+	}
+	if suspect.standing || suspect.seqStanding() != 0 {
+		t.Fatal("the suspicion tracker did not reset on its hold's end")
+	}
+	if c := readBridgeContract(t); c.BridgeHold {
+		t.Fatalf("the observer did not clear the finished suspicion hold: %+v", c)
+	}
+}
+
+// Leg (FIX179): the recycle gate's law — clear only
+// when NO hold is wanted anywhere — and the latch:
+// the first ask's reason stands, a blocked service
+// leaves the latch standing, a clear service
+// consumes it (here against a run with no bridge:
+// the recycle itself is a no-op, the latch is not).
+func TestBridgeRecycleGateAndLatch(t *testing.T) {
+	if !bridgeRecycleClear(false, false, false, false, false) {
+		t.Fatal("no hold wanted anywhere must be clear")
+	}
+	for i, one := range []struct{ a, b, c, d, e bool }{
+		{true, false, false, false, false},  // the contract requests a hold
+		{false, true, false, false, false},  // the stage waits
+		{false, false, true, false, false},  // the stage stands behind a hold
+		{false, false, false, true, false},  // a suspicion hold stands
+		{false, false, false, false, true},  // a load stand stands
+	} {
+		if bridgeRecycleClear(one.a, one.b, one.c, one.d, one.e) {
+			t.Fatalf("case %d: a wanted hold must defer the recycle", i)
+		}
+	}
+	var r bridgeRecycle
+	var run bridgeRun // no bridge: the recycle no-ops
+	r.ask("the first road")
+	r.ask("the second road")
+	if !r.pending || r.why != "the first road" {
+		t.Fatalf("the latch = %+v, want pending with the first reason", r)
+	}
+	r.service(&run, false)
+	if !r.pending {
+		t.Fatal("a blocked service consumed the latch")
+	}
+	r.service(&run, true)
+	if r.pending {
+		t.Fatal("a clear service left the latch standing")
+	}
+	if run.live || run.pid != 0 {
+		t.Fatalf("the bridgeless run gained a bridge from a no-op recycle: %+v", run)
+	}
+}
+
+// Leg (FIX179): the start census's law — spawn with
+// no bridge running; adopt an awake bridge (idle,
+// failed, or mid-hold on a wanted hold within its
+// cap); clear a wedged one (unreadable status, a
+// status naming a dead pid, a hold nobody requests,
+// a hold past its cap + grace, an exited word).
+func TestDecideBridgeStart(t *testing.T) {
+	now := int64(1796500000000)
+	contractWith := func(hold bool, seq, capMs int64) *Contract {
+		return &Contract{Armed: true, BridgeHold: hold, BridgeHoldSeq: seq, BridgeMaxHoldMs: capMs}
+	}
+	st := func(state string, pid int, seq, updated int64) *bridgeStatus {
+		return &bridgeStatus{State: state, PID: pid, HoldSeq: seq, UpdatedUnixMs: updated}
+	}
+	cases := []struct {
+		name string
+		st   *bridgeStatus
+		live []int
+		c    *Contract
+		want bridgeStartDecision
+	}{
+		{"no bridge running", nil, nil, contractWith(false, 0, 0), bridgeStartSpawn},
+		{"unreadable status", nil, []int{99}, contractWith(false, 0, 0), bridgeStartClear},
+		{"status names a dead pid", st("idle", 55, 0, now), []int{99}, contractWith(false, 0, 0), bridgeStartClear},
+		{"idle and awake", st("idle", 99, 0, now - 3600000), []int{99}, contractWith(false, 0, 0), bridgeStartAdopt},
+		{"failed and awake", st("failed", 99, 4, now - 5000), []int{99}, contractWith(false, 0, 0), bridgeStartAdopt},
+		{"exited word, live process", st("exited", 99, 4, now), []int{99}, contractWith(false, 0, 0), bridgeStartClear},
+		{"mid-hold on a wanted hold", st("holding", 99, 3, now - 1000), []int{99}, contractWith(true, 3, 0), bridgeStartAdopt},
+		{"starting a wanted hold", st("starting", 99, 3, now - 1000), []int{99}, contractWith(true, 3, 0), bridgeStartAdopt},
+		{"a hold nobody requests", st("holding", 99, 3, now - 1000), []int{99}, contractWith(false, 0, 0), bridgeStartClear},
+		{"a hold the seq moved past", st("holding", 99, 3, now - 1000), []int{99}, contractWith(true, 4, 0), bridgeStartClear},
+		{"past the default cap + grace", st("holding", 99, 3, now - (bridgeDefaultMaxHoldMs + bridgeWedgedGraceMs + 1)), []int{99}, contractWith(true, 3, 0), bridgeStartClear},
+		{"within the written cap + grace", st("holding", 99, 3, now - (bridgeLoadMaxHoldMs + bridgeWedgedGraceMs - 1000)), []int{99}, contractWith(true, 3, bridgeLoadMaxHoldMs), bridgeStartAdopt},
+		{"past the written cap + grace", st("holding", 99, 3, now - (bridgeLoadMaxHoldMs + bridgeWedgedGraceMs + 1)), []int{99}, contractWith(true, 3, bridgeLoadMaxHoldMs), bridgeStartClear},
+		{"no contract to judge by", st("holding", 99, 3, now - 1000), []int{99}, nil, bridgeStartClear},
+	}
+	for _, tc := range cases {
+		got, pid, why := decideBridgeStart(tc.st, tc.live, tc.c, now)
+		if got != tc.want {
+			t.Fatalf("%s: decision = %v, want %v (why: %s)", tc.name, got, tc.want, why)
+		}
+		if tc.want != bridgeStartSpawn && pid != 99 {
+			t.Fatalf("%s: the verdict named pid %d, want 99", tc.name, pid)
+		}
+		if why == "" {
+			t.Fatalf("%s: the verdict gave no reason", tc.name)
+		}
+	}
+}
+
+// Leg (FIX179, the mechanics): the recycle against
+// real processes — a fake bridge (a script that
+// sleeps) is spawned by the run, terminated by the
+// recycle, and replaced by a fresh process in the
+// same mode; and the dead process's standing
+// "holding" status, still on disk exactly as it
+// left it, does not satisfy the run's holding read
+// for the replacement. Linux bench only (the fake
+// is a shell script; the production bridge is a
+// Windows exe and never runs here).
+func TestBridgeRecycleMechanics(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake bridge is a shell script")
+	}
+	swapBridgeContract(t, bridgeSeed)
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "pvlds_bridge.exe")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexec sleep 60\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	oldOverride := bridgeExePathOverride
+	bridgeExePathOverride = fake
+	t.Cleanup(func() { bridgeExePathOverride = oldOverride })
+
+	var run bridgeRun
+	run.ensureSpawned(true)
+	if !run.live || run.pid <= 0 || !processAlive(run.pid) {
+		t.Fatalf("the run's spawn did not stand a live fake bridge: %+v", run)
+	}
+	first := run.pid
+	t.Cleanup(func() {
+		if run.pid > 0 {
+			terminateProcess(run.pid)
+		}
+	})
+	// The fake bridge's word: holding, for seq 1,
+	// under its own pid — the run reads it as holding.
+	body := `{"state": "holding", "hold_seq": 1, "why": "first frame submitted", "pid": ` +
+		strconv.Itoa(first) + `, "updated_unix_ms": 3}`
+	if err := os.WriteFile(bridgeStatusPath(), []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !run.holding(1) {
+		t.Fatal("the run does not read its own bridge's holding status")
+	}
+	// The recycle: the old process dies, a fresh one
+	// stands in its place.
+	run.recycleNow("the mechanics leg")
+	if processAlive(first) {
+		t.Fatalf("the recycled-away bridge (pid %d) is still alive", first)
+	}
+	if !run.live || run.pid <= 0 || run.pid == first || !processAlive(run.pid) {
+		t.Fatalf("the recycle did not stand a fresh bridge: %+v", run)
+	}
+	// The dead process's status still stands on disk
+	// — and the run must not read it as holding.
+	if run.holding(1) {
+		t.Fatal("the recycled-away bridge's stale status satisfied the holding read")
+	}
+	// A second recycle from the replacement works
+	// the same way (the next episode's bridge is
+	// again one that has never been parked).
+	second := run.pid
+	run.recycleNow("the mechanics leg, again")
+	if processAlive(second) || !run.live || run.pid == second || !processAlive(run.pid) {
+		t.Fatalf("the second recycle misbehaved: %+v", run)
 	}
 }

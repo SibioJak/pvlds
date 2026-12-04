@@ -124,6 +124,37 @@ package main
 // session that already EXISTS is this round's
 // field question; bridge=noload remains the
 // one-line fallback, re-gated to this road.
+//
+// FIX179 (the field's verdict on the load stand,
+// session 538): the stand WORKED — and the exit
+// then flashed, because the bridge never saw the
+// exit hold at all. The bridge's hold loop polls
+// events and the contract at the top, then blocks
+// in xrWaitFrame; once VPX took focus, VD parked
+// the unfocused bridge's frame wait and the loop
+// never turned again — no release line for the
+// stand, no sight of the exit request, the watchdog
+// waited its 1500 ms and closed uncovered. A
+// bridge that has held a session through another
+// app's focus is deaf afterwards. The bridge
+// program is Claude's and stays untouched; this
+// side routes around the deafness by RECYCLE:
+// every hold is served by a bridge that has never
+// been parked. A bridgeRecycle latch is asked by
+// every road that ends a hold (the census is in
+// main.go where the roads live, and in the
+// observer below for the ends the bridge writes
+// itself) and serviced once per tick only when no
+// hold is wanted anywhere — it terminates the
+// run's bridge and spawns a fresh one, which idles
+// awake for whatever comes next. The run start
+// gains the same census (prepareAtStart): a
+// previous incarnation's bridge still alive is
+// adopted when its status proves it awake, and
+// cleared before the spawn when it is wedged.
+// And the holding read gains the bridge's pid, so
+// a recycled-away process's last status can never
+// satisfy a new hold's wait.
 
 import (
 	"encoding/json"
@@ -159,10 +190,21 @@ func bridgeStatusPath() string {
 	return filepath.Join(filepath.Dir(contractPath), "pvlds_bridge_status.json")
 }
 
+// bridgeExePathOverride is a bench seam (the
+// swapBridgeContract pattern — a package global a
+// test swaps and restores): when set, bridgeExePath
+// answers it, so a leg can stand a fake bridge
+// where the recycle machinery can reach it.
+// Production never sets it.
+var bridgeExePathOverride string
+
 // bridgeExePath is the bridge's home: beside THIS
 // executable (the install folder), never the contract
 // folder — the app data dir holds no binaries.
 func bridgeExePath() string {
+	if bridgeExePathOverride != "" {
+		return bridgeExePathOverride
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return ""
@@ -248,28 +290,73 @@ func cancelHoldSeq(seq int64) bool {
 	return wrote
 }
 
-// bridgeHolding reports the bridge's own word: its
-// status file says state "holding" for THIS seq —
-// its first frame is up and the headset is covered.
-func bridgeHolding(seq int64) bool {
+// readBridgeStatus reads the bridge's status file,
+// the bridge's only report. ok is false when the
+// file is absent or unreadable — a bridge that has
+// not written yet (or is gone) has said nothing,
+// and every reader treats silence as not-holding,
+// not-ended, not-awake.
+func readBridgeStatus() (bridgeStatus, bool) {
 	data, err := os.ReadFile(bridgeStatusPath())
 	if err != nil {
-		return false
+		return bridgeStatus{}, false
 	}
 	var st bridgeStatus
 	if err := json.Unmarshal(data, &st); err != nil {
+		return bridgeStatus{}, false
+	}
+	return st, true
+}
+
+// bridgeHolding reports the bridge's own word: its
+// status file says state "holding" for THIS seq —
+// its first frame is up and the headset is covered.
+// FIX179: the status must also name the bridge
+// process the caller answers for (bridgePID, 0 =
+// no pid discipline). After a recycle the status
+// file still stands exactly as the dead process
+// left it until its replacement writes its own —
+// a stale "holding" naming the old pid must never
+// satisfy a new hold's wait, and the pid is what
+// tells the two processes' words apart (the seq
+// alone cannot: the file is shared ground).
+func bridgeHolding(seq int64, bridgePID int) bool {
+	st, ok := readBridgeStatus()
+	if !ok {
 		return false
 	}
-	return st.State == "holding" && st.HoldSeq == seq
+	if st.State != "holding" || st.HoldSeq != seq {
+		return false
+	}
+	if bridgePID > 0 && st.PID != bridgePID {
+		return false
+	}
+	return true
+}
+
+// holding is bridgeHolding judged against the
+// bridge THIS run answers for (bridgeRun.pid) —
+// the exit stage's wait reads the status through
+// it, so a recycled-away bridge's word is void.
+func (b *bridgeRun) holding(seq int64) bool {
+	return bridgeHolding(seq, b.pid)
 }
 
 // bridgeRun is the run's bridge spawn state: one
 // spawn attempt per watchdog run, its outcome latched
 // (a failed or absent bridge is never retried per
 // tick — the run simply proceeds without it).
+// FIX179: the run also records the bridge process
+// it answers for (pid — spawned here, or adopted
+// at the start census) and the spawn mode it used
+// (warm), because the recycle terminates that pid
+// and respawns in the same mode, and the holding
+// read judges the status file against that pid.
 type bridgeRun struct {
 	attempted bool
 	live      bool
+	pid       int
+	warm      bool
 }
 
 // bridgeSpawnArgs is the bridge's command line, kept
@@ -287,35 +374,310 @@ func bridgeSpawnArgs(warm bool) []string {
 	return args
 }
 
-// ensureSpawned makes the run's one spawn attempt:
-// the bridge exe beside this one, in warm mode
-// (FIX175: the instance is created at start; the
-// diag's bridge=lazy restores the lazy spawn, where
-// the instance is created at the first hold).
-// Absent exe or a failed start logs once and the run
-// proceeds without the bridge, the exit order
-// unchanged.
-func (b *bridgeRun) ensureSpawned(warm bool) {
-	if b.attempted {
-		return
-	}
-	b.attempted = true
+// spawnNow performs the one spawn act — the bridge
+// exe beside this one, in the run's recorded mode —
+// and records the outcome on the run. Shared by the
+// run start (ensureSpawned / prepareAtStart) and
+// the recycle. Absent exe or a failed start logs
+// and the run proceeds without the bridge, the exit
+// order unchanged: a missing bridge degrades to
+// the pre-bridge behaviour, never a blocked close.
+func (b *bridgeRun) spawnNow() {
 	exe := bridgeExePath()
 	if exe == "" || !pinemhiFileExists(exe) {
 		logf("watchdog: bridge: pvlds_bridge.exe is not beside the watchdog; running without the bridge (the exit order is unchanged)")
 		return
 	}
-	pid, err := startDetached(exe, bridgeSpawnArgs(warm))
+	pid, err := startDetached(exe, bridgeSpawnArgs(b.warm))
 	if err != nil {
 		logf("watchdog: bridge: could not start %s: %v; running without the bridge (the exit order is unchanged)", exe, err)
 		return
 	}
 	b.live = true
+	b.pid = pid
 	mode := "lazy"
-	if warm {
+	if b.warm {
 		mode = "warm"
 	}
 	logf("watchdog: bridge: started pvlds_bridge.exe (pid %d, %s); it idles on the contract until a hold is requested", pid, mode)
+}
+
+// ensureSpawned makes the run's one spawn attempt:
+// the bridge exe beside this one, in warm mode
+// (FIX175: the instance is created at start; the
+// diag's bridge=lazy restores the lazy spawn, where
+// the instance is created at the first hold).
+func (b *bridgeRun) ensureSpawned(warm bool) {
+	if b.attempted {
+		return
+	}
+	b.attempted = true
+	b.warm = warm
+	b.spawnNow()
+}
+
+// bridgeDefaultMaxHoldMs mirrors the bridge's own
+// default safety cap (45 s), which it runs under
+// when a hold request writes bridge_max_hold_ms 0.
+// The start census's staleness bound is built from
+// it (and from the contract's written cap when one
+// stands).
+const bridgeDefaultMaxHoldMs = 45000
+
+// bridgeWedgedGraceMs is the slack the start census
+// allows a standing hold's status beyond the hold's
+// own cap before the bridge is judged parked inside
+// it: the bridge polls its release rules ~10 times
+// a second, so a responsive bridge is never this
+// late letting go.
+const bridgeWedgedGraceMs = 30000
+
+// bridgeRecycleWaitMs bounds the wait for a
+// terminated bridge to actually die — the bridge's
+// one-bridge-per-folder mutex frees only at its
+// death, so a respawn into a still-held mutex would
+// bounce off and exit, leaving the run bridgeless
+// while believing otherwise.
+const bridgeRecycleWaitMs = 1000
+
+// bridgeStartDecision is the start census's verdict
+// on a bridge process a previous watchdog
+// incarnation left behind.
+type bridgeStartDecision int
+
+const (
+	bridgeStartSpawn bridgeStartDecision = iota // no live bridge: spawn, as always
+	bridgeStartAdopt                            // a live bridge, awake: it takes this run's holds
+	bridgeStartClear                            // a live bridge, wedged: terminate it, then spawn
+)
+
+// decideBridgeStart is the start census's whole
+// law, kept pure for the bench: given the bridge's
+// status file (nil when unreadable), the live
+// bridge processes, the contract as it stands, and
+// now, it answers spawn / adopt / clear, the pid
+// the verdict names, and the reason in plain words
+// (the caller logs it — the decision is field
+// evidence either way). "Ours and awake" is proven
+// from exactly two facts: the status file's pid IS
+// one of the live bridge processes, and its state
+// is one a responsive bridge can be in:
+//
+//   - idle / failed: awake, between holds (failed
+//     is the bridge's word for a hold it could not
+//     start; it idles on and retries the runtime at
+//     the next hold) — adopt.
+//   - holding / starting for the seq the contract
+//     still requests, within that hold's cap (the
+//     contract's written cap, else the 45 s
+//     default) + the grace: mid-hold on a wanted
+//     hold — adopt; its ends are the standing
+//     roads and the recycle follows them.
+//   - holding / starting for a seq the contract no
+//     longer requests, or past the cap + grace: the
+//     bridge holds something nobody wants, or has
+//     outlived its own release rules — it is parked
+//     inside the hold (session 538's shape) — clear.
+//   - exited, or a state with no meaning here: a
+//     live process whose word is its own obituary
+//     is on its way out or is not the file's owner
+//     — clear.
+//   - no readable status, or a status naming a pid
+//     that is not live: the file describes nothing
+//     the live process can be judged by — clear.
+func decideBridgeStart(st *bridgeStatus, live []int, c *Contract, nowMs int64) (bridgeStartDecision, int, string) {
+	if len(live) == 0 {
+		return bridgeStartSpawn, 0, "no bridge process is running"
+	}
+	if st == nil {
+		return bridgeStartClear, live[0], "a bridge process is running but its status file cannot be read"
+	}
+	livePID := false
+	for _, p := range live {
+		if p == st.PID {
+			livePID = true
+			break
+		}
+	}
+	if !livePID {
+		return bridgeStartClear, live[0], "its status names a pid that is not the live bridge process"
+	}
+	switch st.State {
+	case "idle", "failed":
+		return bridgeStartAdopt, st.PID, "it is awake between holds"
+	case "holding", "starting":
+		if c != nil && c.BridgeHold && c.BridgeHoldSeq == st.HoldSeq {
+			capMs := c.BridgeMaxHoldMs
+			if capMs <= 0 {
+				capMs = bridgeDefaultMaxHoldMs
+			}
+			if nowMs-st.UpdatedUnixMs > capMs+bridgeWedgedGraceMs {
+				return bridgeStartClear, st.PID, "it is parked inside a hold that has outlived its own cap"
+			}
+			return bridgeStartAdopt, st.PID, "it is mid-hold on the hold the contract still requests"
+		}
+		return bridgeStartClear, st.PID, "it shows a hold standing that the contract no longer requests"
+	default:
+		return bridgeStartClear, st.PID, "its status state is not one a responsive bridge can be in"
+	}
+}
+
+// waitBridgeGone polls the named processes until
+// every one is dead or the bound runs out. The
+// bound is short and the poll fine: a terminated
+// bridge dies promptly, and the caller treats a
+// survivor as a plain failure, never a hang.
+func waitBridgeGone(pids []int, boundMs int64) bool {
+	deadline := time.Now().UnixMilli() + boundMs
+	for {
+		gone := true
+		for _, p := range pids {
+			if processAlive(p) {
+				gone = false
+				break
+			}
+		}
+		if gone {
+			return true
+		}
+		if time.Now().UnixMilli() >= deadline {
+			return false
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+// prepareAtStart is the run start's bridge census
+// (FIX179), replacing the bare spawn the earlier
+// rounds made: a bridge a previous incarnation
+// left behind is judged by decideBridgeStart
+// before any spawn — adopted when its status
+// proves it awake (the pid is recorded, so this
+// run's holds, holding reads and recycles answer
+// for it), cleared when wedged (terminated, the
+// bounded wait for its death, then the spawn).
+// With no bridge running it is the old spawn,
+// unchanged. bridge=off never reaches here (the
+// run-start diag read stands the whole bridge
+// duty down, census included).
+func (b *bridgeRun) prepareAtStart(warm bool) {
+	if b.attempted {
+		return
+	}
+	b.attempted = true
+	b.warm = warm
+	exe := bridgeExePath()
+	if exe == "" || !pinemhiFileExists(exe) {
+		logf("watchdog: bridge: pvlds_bridge.exe is not beside the watchdog; running without the bridge (the exit order is unchanged)")
+		return
+	}
+	live := findPIDsByExe(exe)
+	if len(live) == 0 {
+		b.spawnNow()
+		return
+	}
+	st, ok := readBridgeStatus()
+	var stp *bridgeStatus
+	if ok {
+		stp = &st
+	}
+	c, _ := readContract()
+	decision, pid, why := decideBridgeStart(stp, live, c, time.Now().UnixMilli())
+	switch decision {
+	case bridgeStartAdopt:
+		b.live = true
+		b.pid = pid
+		logf("watchdog: bridge: the bridge already running (pid %d) is adopted - %s; it takes this run's holds", pid, why)
+	case bridgeStartClear:
+		logf("watchdog: bridge: the bridge already running (pid %d) is wedged - %s; clearing it before the spawn", pid, why)
+		for _, p := range live {
+			terminateProcess(p)
+		}
+		if !waitBridgeGone(live, bridgeRecycleWaitMs) {
+			logf("watchdog: bridge: the wedged bridge did not exit; running without a bridge this run (the exit order is unchanged)")
+			return
+		}
+		b.spawnNow()
+	default:
+		b.spawnNow()
+	}
+}
+
+// bridgeRecycle is the recycle latch (FIX179): a
+// hold-end road asks, the per-tick service performs
+// — once, when the gate is clear. The first ask's
+// reason is the one the log names.
+type bridgeRecycle struct {
+	pending bool
+	why     string
+}
+
+// ask records a hold end's request for a recycle.
+// Repeated asks while one stands are the same
+// fact; the first reason stands.
+func (r *bridgeRecycle) ask(why string) {
+	if !r.pending {
+		r.pending = true
+		r.why = why
+	}
+}
+
+// bridgeRecycleClear is the service's gate, kept
+// pure for the bench: a recycle may fire only when
+// NO hold is wanted anywhere — the contract
+// requests none, the exit stage neither waits on
+// nor stands behind one, no suspicion hold stands,
+// no load stand stands. The gate is the brief's
+// "never during a hold" made mechanical: every
+// input is a place a hold can be wanted, and any
+// one of them standing defers the recycle to a
+// later tick (the ask stays latched).
+func bridgeRecycleClear(contractHold bool, stageWaiting bool, stageStanding bool, suspectStanding bool, standStanding bool) bool {
+	return !contractHold && !stageWaiting && !stageStanding && !suspectStanding && !standStanding
+}
+
+// service performs a latched recycle when the gate
+// is clear, and leaves the latch standing when it
+// is not. Called once per tick from the main loop,
+// ahead of the session duties — a recycle therefore
+// lands while the table plays or the room stands,
+// and a hold requested later in the same tick is
+// served by the fresh bridge.
+func (r *bridgeRecycle) service(b *bridgeRun, clear bool) {
+	if !r.pending || !clear {
+		return
+	}
+	why := r.why
+	r.pending = false
+	r.why = ""
+	b.recycleNow(why)
+}
+
+// recycleNow is the recycle itself: terminate the
+// bridge this run answers for, wait the bounded
+// beat for its death (the one-per-folder mutex
+// frees only then), and spawn a fresh bridge in
+// the run's mode. A bridge that will not die is
+// logged plainly and the run proceeds without one
+// — a missing bridge degrades to the pre-bridge
+// behaviour, never a blocked close. Called by the
+// service, and directly by the one road that must
+// recycle BEFORE its next act (the load stand's
+// supersession, in main.go).
+func (b *bridgeRun) recycleNow(why string) {
+	if !b.live || b.pid <= 0 {
+		return
+	}
+	old := b.pid
+	logf("watchdog: bridge: recycling the bridge (pid %d): %s - a fresh bridge takes the next hold", old, why)
+	terminateProcess(old)
+	b.live = false
+	b.pid = 0
+	if !waitBridgeGone([]int{old}, bridgeRecycleWaitMs) {
+		logf("watchdog: bridge: the old bridge (pid %d) did not exit; running without a bridge until the next start (holds degrade to the pre-bridge order, never a blocked close)", old)
+		return
+	}
+	b.spawnNow()
 }
 
 // bridgeGateArmed is the stage's whole enablement
@@ -341,11 +703,16 @@ const (
 // session's close episode: a hold stands requested and
 // the closer is rewound, waiting across ticks for the
 // bridge's first frame. standing outlives waiting: a
-// hold whose wait ended (the close proceeded, or the
-// session died under it) still stands in the contract
-// until the bridge's own rules end it — the watchdog
-// cancels a standing hold only on the evaporation
-// road, where the exit itself proved false.
+// hold whose wait ended in a PROCEED (the close went
+// ahead under its cover, or the session died under
+// it) still stands in the contract until the bridge's
+// own rules end it — the watchdog cancels a standing
+// hold only on the evaporation road, where the exit
+// itself proved false, and (FIX179) on the wait's
+// timeout, where the bridge never reported holding
+// at all: that road now closes the hold out on this
+// side too and asks the recycle, so the next episode
+// is served by a bridge that has never been parked.
 type bridgeStage struct {
 	sessionID  int
 	seq        int64
@@ -573,4 +940,89 @@ func endLoadHold(l *bridgeLoadHold) (int64, bool) {
 	}
 	seq := l.takeSeq()
 	return seq, cancelHoldSeq(seq)
+}
+
+// bridgeStatusEndsHold is the observer's whole
+// reading law, kept pure for the bench: the status
+// reports hold seq OVER when it carries that seq
+// in one of the bridge's post-hold states — "idle"
+// (written as every hold's last act, whatever the
+// end: the room stamp, the cap, a cancel the bridge
+// saw, a lost runtime), "failed" (a wanted hold
+// that could not even start — the bridge marked
+// the seq done and idles on), or "exited" (the
+// bridge itself is gone; its holds are over with
+// it). "starting" and "holding" are a hold in
+// force, and a status for any other seq is another
+// hold's story entirely.
+func bridgeStatusEndsHold(st bridgeStatus, seq int64) bool {
+	if seq == 0 || st.HoldSeq != seq {
+		return false
+	}
+	switch st.State {
+	case "idle", "failed", "exited":
+		return true
+	}
+	return false
+}
+
+// bridgeHoldEnd is one hold the bridge ended on
+// its own, as the observer closed it out: its seq,
+// which tracker owned it, and the bridge's own
+// word for the end (the status's why — "released:
+// room focused", "released: safety cap", ...).
+type bridgeHoldEnd struct {
+	seq  int64
+	kind string
+	why  string
+}
+
+// observeBridgeEnds is the FIX179 hold-end
+// observer: once per tick it reads the bridge's
+// status against the three hold trackers, and a
+// hold the BRIDGE ended on its own — the room
+// stamp's release, the safety cap, a lost runtime
+// — is closed out on this side too: the tracker
+// forgets it and the contract's hold is cleared
+// seq-precisely. The clear is load-bearing, not
+// tidiness: a fresh bridge honours a hold the
+// contract still requests, so a finished seq left
+// standing would be resurrected by the recycle's
+// respawn (the room-stamp end is the one road the
+// bridge's own wanted-check also refuses — its
+// stamp comparison — and the observer clears it
+// anyway, uniformly). Ends the watchdog wrote
+// itself never reach here (their roads clear the
+// trackers as they go); what remains for the
+// observer is exactly the bridge's own endings.
+// A seq the exit stage is currently WAITING on is
+// skipped: the stage's poll and its 1.5 s deadline
+// own that window, and its roads (proceed, timeout,
+// evaporation) close the hold out themselves.
+// Returns what ended, in tracker order, for the
+// caller's log lines and recycle asks.
+func observeBridgeEnds(load *bridgeLoadHold, stage *bridgeStage, suspect *bridgeSuspect) []bridgeHoldEnd {
+	st, ok := readBridgeStatus()
+	if !ok {
+		return nil
+	}
+	var ends []bridgeHoldEnd
+	if load.standing() && bridgeStatusEndsHold(st, load.seq) {
+		seq, _ := endLoadHold(load)
+		ends = append(ends, bridgeHoldEnd{seq: seq, kind: "load stand", why: st.Why})
+	}
+	if stage.standing && !stage.waiting && bridgeStatusEndsHold(st, stage.seq) {
+		seq := stage.seq
+		cancelHoldSeq(seq)
+		stage.standing = false
+		ends = append(ends, bridgeHoldEnd{seq: seq, kind: "exit hold", why: st.Why})
+	}
+	if suspect.standing && bridgeStatusEndsHold(st, suspect.seq) {
+		seq := suspect.seq
+		cancelHoldSeq(seq)
+		suspect.standing = false
+		suspect.seq = 0
+		ends = append(ends, bridgeHoldEnd{seq: seq, kind: "suspicion hold", why: st.Why})
+	}
+	return ends
 }
