@@ -14233,22 +14233,36 @@ func _process(delta: float) -> void:
 		# FIX162 (§4.7): the boot warm-up card's watch — it
 		# stands until it has certainly been drawn (90
 		# frames), then it leaves. FIX177 (the bulge): its
-		# commission ends when the first wall is BUILT
-		# (_gen >= 1 — the real wall, wearing the same
-		# shader, is seated and drawing); it no longer
-		# waits for the fill to drain (wall_ready). The
-		# card stands at (0, 1.3, -2.2), 2.2 m from the
-		# eye against the wall's 3.6 m, so while a slow
-		# rig's faces streamed in it stood in the
-		# revealed room dead centre at ~1.6x a wall
-		# card's apparent size — the field's bulge, a
-		# dark tile over the centre-middle card. The
-		# PVLDS_FIX177_NC=oldlife seam restores the
-		# fill-drain lifetime so the bulge smoke's
-		# rendered-extent leg fails by name.
+		# commission ends the moment the first wall is
+		# BUILT (_gen >= 1 — the real wall, wearing the
+		# same shader, is seated); it no longer waits for
+		# the fill to drain (wall_ready), and no frame
+		# witness rides the build road — the bench's
+		# entry stream showed a 90-frame tail still
+		# standing at the bulge's full size for the
+		# stream's first ~90 frames. The card stands at
+		# (0, 1.3, -2.2), 2.2 m from the eye against the
+		# wall's 3.6 m, so while a slow rig's faces
+		# streamed in it stood in the revealed room dead
+		# centre at ~1.6x a wall card's apparent size —
+		# the field's bulge, a dark tile over the
+		# centre-middle card. Its compile purpose is
+		# served across the boot (it draws behind the
+		# loading screen from setup() until the build,
+		# and the build precedes the reveal). The
+		# no-build road keeps the old drawn witness.
+		# PVLDS_FIX177_NC=oldlife restores the fill-drain
+		# lifetime so the bulge smoke's rendered-extent
+		# leg fails by name.
 		_warmup_frames += 1
-		var warmup_done: bool = wall_ready or (debug_fix177_nc != "oldlife" and _gen >= 1)
-		if warmup_done and _warmup_frames > 90:
+		var warmup_done: bool
+		if debug_fix177_nc == "oldlife":
+			warmup_done = wall_ready and _warmup_frames > 90
+		elif _gen >= 1:
+			warmup_done = true
+		else:
+			warmup_done = wall_ready and _warmup_frames > 90
+		if warmup_done:
 			_warmup_quad.queue_free()
 			_warmup_quad = null
 	var telemetry_motion_was_active: bool = _swing_active or _roll_dir != 0 or absf(_swing_vel) > 0.0001
