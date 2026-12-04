@@ -249,6 +249,30 @@ type closer struct {
 	liveClocked   bool  // FIX153: liveSinceMs stands (a first live tick at t=0 must not read as unset)
 }
 
+// suspicion reports the detector's raw exit suspicion,
+// judged from the state tick has just consumed: an
+// armed session, its ladder not yet fired (stage 0),
+// and either the editor holding the foreground with
+// the sustain running (editorSinceMs stands - tick
+// resets it on any non-editor tick) or the player
+// window gone from the game's window set (playerGone,
+// the caller's half of the reading). FIX175's bridge
+// suspicion stage (bridge.go) keys on exactly this:
+// the suspicion is the confirmation's first tick -
+// the editor's foreground hold the sustain will judge
+// for editorForegroundSustainMs before it fires - so a
+// hold requested on suspicion is already standing,
+// and the bridge already presenting, when the fire
+// lands. An unarmed session never suspects: without
+// the excursion there is no episode to anticipate
+// (an editor foreground is then just the spawn state
+// continuing), and the never-played bound - the one
+// fire an unarmed session can produce - is minutes
+// out, far past any hold's safety cap.
+func (cl *closer) suspicion(playerGone bool) bool {
+	return cl.armed && cl.stage == 0 && (cl.editorSinceMs != 0 || playerGone)
+}
+
 // notePush records the session's one-shot focus handoff (the
 // caller in main.go performs it exactly once per session, at
 // the hand-off). Excursions observed at or before this tick do

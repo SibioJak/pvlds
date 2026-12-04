@@ -324,6 +324,347 @@ func TestBridgeStageWiringTimeout(t *testing.T) {
 	}
 }
 
+// ---- FIX175 legs: warm spawn, the suspicion stage,
+// the load cover, and the diag mode seams. ----
+
+// Leg: the spawn command line — the contract path,
+// the watchdog pid, and --warm present exactly when
+// the spawn is warm (bridge=lazy omits it, restoring
+// the 1.1.59 cold spawn).
+func TestBridgeSpawnArgs(t *testing.T) {
+	path := swapBridgeContract(t, bridgeSeed)
+	lazy := bridgeSpawnArgs(false)
+	if len(lazy) != 3 || lazy[0] != path || lazy[1] != "--watchdog-pid" || lazy[2] != strconv.Itoa(os.Getpid()) {
+		t.Fatalf("lazy args = %v, want [contract --watchdog-pid pid]", lazy)
+	}
+	warm := bridgeSpawnArgs(true)
+	if len(warm) != 4 || warm[3] != "--warm" {
+		t.Fatalf("warm args = %v, want the lazy args + --warm", warm)
+	}
+	for _, a := range lazy {
+		if a == "--warm" {
+			t.Fatalf("lazy args carry --warm: %v", lazy)
+		}
+	}
+}
+
+// Leg: the FIX175 gates' enablement laws — the
+// suspicion stage and the load cover each stand only
+// with a bridge spawned and their own seam unset;
+// bridge=off disarms both.
+func TestBridge175Gates(t *testing.T) {
+	if !bridgeSuspectGateArmed(false, false, true) {
+		t.Fatal("suspicion gate: spawned, not off, not confirm must arm")
+	}
+	if bridgeSuspectGateArmed(true, false, true) {
+		t.Fatal("suspicion gate: bridge=off must disarm")
+	}
+	if bridgeSuspectGateArmed(false, true, true) {
+		t.Fatal("suspicion gate: bridge=confirm must disarm (holds only on the fire, as in 1.1.59)")
+	}
+	if bridgeSuspectGateArmed(false, false, false) {
+		t.Fatal("suspicion gate: no spawned bridge must disarm")
+	}
+	if !bridgeLoadGateArmed(false, false, true) {
+		t.Fatal("load gate: spawned, not off, not noload must arm")
+	}
+	if bridgeLoadGateArmed(true, false, true) {
+		t.Fatal("load gate: bridge=off must disarm")
+	}
+	if bridgeLoadGateArmed(false, true, true) {
+		t.Fatal("load gate: bridge=noload must disarm")
+	}
+	if bridgeLoadGateArmed(false, false, false) {
+		t.Fatal("load gate: no spawned bridge must disarm")
+	}
+}
+
+// Leg: the diag mode keys parse (diag.go) — each
+// names its own flag, they combine, bridge=off stands
+// beside them (its dominance is the consumers' law),
+// and a junk bridge value sets nothing.
+func TestDiagBridgeModesParse(t *testing.T) {
+	cases := []struct {
+		body                       string
+		lazy, confirm, noload, off bool
+	}{
+		{"bridge=lazy\n", true, false, false, false},
+		{"bridge=confirm\n", false, true, false, false},
+		{"bridge=noload\n", false, false, true, false},
+		{"bridge=lazy\nbridge=noload\n", true, false, true, false},
+		{"bridge=off\nbridge=lazy\n", true, false, false, true},
+		{"bridge=fast\n", false, false, false, false},
+		{"bridge=\n", false, false, false, false},
+	}
+	for _, tc := range cases {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "pvlds_diag.txt"), []byte(tc.body), 0644); err != nil {
+			t.Fatal(err)
+		}
+		st := readDiag(dir)
+		if st.bridgeLazy != tc.lazy || st.bridgeConfirm != tc.confirm || st.bridgeNoload != tc.noload || st.bridgeOff != tc.off {
+			t.Fatalf("diag %q: got %+v, want lazy=%v confirm=%v noload=%v off=%v", tc.body, st, tc.lazy, tc.confirm, tc.noload, tc.off)
+		}
+	}
+}
+
+// Leg: the closer's suspicion reading — an armed
+// session suspects on the sustain's first tick (the
+// editor holding, the ladder unfired) and on the
+// player window's disappearance; an unarmed session
+// never suspects, and a fired ladder no longer does.
+func TestCloserSuspicion(t *testing.T) {
+	cl := &closer{}
+	// Unarmed: no excursion yet — an editor foreground
+	// is the spawn state continuing, not an exit.
+	if _, _ = cl.tick(1000, 5, "live", true, true, true, windowState{fgIsEditor: true}); cl.suspicion(true) {
+		t.Fatal("an unarmed session must never suspect")
+	}
+	// The excursion arms it (sighted + player foreground).
+	if act, _ := cl.tick(1100, 5, "live", true, true, true, windowState{fgIsPlayer: true}); act != closeNone {
+		t.Fatalf("the excursion tick acted: %v", act)
+	}
+	// The sustain's first tick: suspicion stands.
+	if act, _ := cl.tick(1200, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeNone {
+		t.Fatalf("the sustain's first tick acted: %v", act)
+	}
+	if !cl.suspicion(false) {
+		t.Fatal("the sustain's first tick must suspect (editor road)")
+	}
+	// The foreground leaves the editor for a bystander
+	// while the player window vanishes: the editor
+	// road drops, the player-gone road stands.
+	if act, _ := cl.tick(1300, 5, "live", true, true, true, windowState{}); act != closeNone {
+		t.Fatalf("the bystander tick acted: %v", act)
+	}
+	if cl.suspicion(false) {
+		t.Fatal("no editor hold and the player present must not suspect")
+	}
+	if !cl.suspicion(true) {
+		t.Fatal("the player window gone in an armed session must suspect (player-gone road)")
+	}
+	// The sustain completes and the ladder fires: a
+	// fired ladder no longer suspects.
+	if act, _ := cl.tick(1400, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeNone {
+		t.Fatalf("the fresh sustain's first tick acted: %v", act)
+	}
+	if act, _ := cl.tick(2700, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeFEC {
+		t.Fatalf("the sustain's completion = %v, want closeFEC", act)
+	}
+	if cl.suspicion(true) {
+		t.Fatal("a fired ladder (stage > 0) must not suspect")
+	}
+}
+
+// Leg (the wiring): the suspicion sequence in
+// main.go's exact order — the closer ticks, the
+// suspicion step reads the state its tick left, and
+// on the fire the stage ADOPTS the suspicion hold:
+// the request lands on the sustain's FIRST tick (a
+// full sustain ahead of the fire), the contract's
+// seq never moves at the fire, and the stage then
+// waits and proceeds on the bridge's holding report
+// for the adopted seq, exactly as in FIX174.
+func TestBridgeSuspicionWiring(t *testing.T) {
+	swapBridgeContract(t, bridgeSeed)
+	cl := &closer{}
+	var suspect bridgeSuspect
+
+	// The excursion (arming half b).
+	if act, _ := cl.tick(1000, 5, "live", true, true, true, windowState{fgIsPlayer: true}); act != closeNone {
+		t.Fatalf("the excursion tick acted: %v", act)
+	}
+	if ev := suspect.observe(5, cl.suspicion(false)); ev != suspectNone {
+		t.Fatalf("the excursion tick's suspicion event = %v, want none", ev)
+	}
+	// The sustain's first tick: the suspicion requests.
+	if act, _ := cl.tick(1100, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeNone {
+		t.Fatalf("the sustain's first tick acted: %v", act)
+	}
+	if ev := suspect.observe(5, cl.suspicion(false)); ev != suspectRequested {
+		t.Fatalf("the suspicion event = %v, want requested", ev)
+	}
+	c := readBridgeContract(t)
+	if !c.BridgeHold || c.BridgeHoldSeq != 1 {
+		t.Fatalf("the suspicion hold does not stand ahead of the fire: %+v", c)
+	}
+	// Mid-sustain: the suspicion stands, no second request.
+	if act, _ := cl.tick(1500, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeNone {
+		t.Fatalf("the mid-sustain tick acted: %v", act)
+	}
+	if ev := suspect.observe(5, cl.suspicion(false)); ev != suspectNone {
+		t.Fatalf("the mid-sustain event = %v, want none (one request per episode)", ev)
+	}
+	// The fire: the wiring takes the suspicion hold —
+	// adopted, the contract's seq unmoved.
+	act, _ := cl.tick(2400, 5, "live", true, true, true, windowState{fgIsEditor: true})
+	if act != closeFEC {
+		t.Fatalf("the sustain's completion = %v, want closeFEC", act)
+	}
+	seq := suspect.take(5)
+	if seq != 1 {
+		t.Fatalf("the adoption took seq %d, want the suspicion hold's 1", seq)
+	}
+	if c := readBridgeContract(t); c.BridgeHoldSeq != 1 || !c.BridgeHold {
+		t.Fatalf("the fire moved the contract's hold: %+v (a second request would restart the bridge's hold)", c)
+	}
+	var stage bridgeStage
+	stage.begin(5, seq, 2400)
+	cl.stage = 0
+	cl.actionAtMs = 0
+	if got := stage.poll(2800, true, bridgeHolding(seq)); got != bridgeStageWait {
+		t.Fatalf("the stage's first poll = %v, want wait", got)
+	}
+	if err := os.WriteFile(bridgeStatusPath(),
+		[]byte(`{"state": "holding", "hold_seq": 1, "why": "first frame submitted", "pid": 99, "updated_unix_ms": 4}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := stage.poll(3200, true, bridgeHolding(seq)); got != bridgeStageProceed {
+		t.Fatalf("the holding poll = %v, want proceed", got)
+	}
+	if act, _ := cl.tick(3200, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeFEC {
+		t.Fatalf("the resumed tick = %v, want closeFEC (the send)", act)
+	}
+}
+
+// Leg (the wiring, evaporation): the suspicion
+// breaks before confirmation — the player retakes
+// the foreground. The hold is cancelled, the closer
+// never fires on the evaporated episode, and its
+// watch resumes whole: a later editor hold starts a
+// fresh sustain, suspects afresh (a new hold), and
+// only its own completion fires.
+func TestBridgeSuspicionEvaporation(t *testing.T) {
+	swapBridgeContract(t, bridgeSeed)
+	cl := &closer{}
+	var suspect bridgeSuspect
+	if act, _ := cl.tick(1000, 5, "live", true, true, true, windowState{fgIsPlayer: true}); act != closeNone {
+		t.Fatalf("the excursion tick acted: %v", act)
+	}
+	if act, _ := cl.tick(1100, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeNone {
+		t.Fatalf("the sustain's first tick acted: %v", act)
+	}
+	if ev := suspect.observe(5, cl.suspicion(false)); ev != suspectRequested {
+		t.Fatalf("the suspicion event = %v, want requested", ev)
+	}
+	// The player retakes the foreground: evaporation.
+	if act, _ := cl.tick(1500, 5, "live", true, true, true, windowState{fgIsPlayer: true}); act != closeNone {
+		t.Fatalf("the evaporation tick acted: %v", act)
+	}
+	if ev := suspect.observe(5, cl.suspicion(false)); ev != suspectCancelled {
+		t.Fatalf("the evaporation event = %v, want cancelled", ev)
+	}
+	if c := readBridgeContract(t); c.BridgeHold {
+		t.Fatalf("the evaporation did not clear the hold: %+v", c)
+	}
+	// A fresh editor hold: a fresh sustain (no instant
+	// fire on the evaporated episode's clock) and a
+	// fresh suspicion hold under a new seq.
+	if act, _ := cl.tick(1900, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeNone {
+		t.Fatalf("the fresh sustain's first tick acted: %v (a stale sustain would have fired)", act)
+	}
+	if ev := suspect.observe(5, cl.suspicion(false)); ev != suspectRequested {
+		t.Fatalf("the fresh suspicion event = %v, want requested", ev)
+	}
+	if c := readBridgeContract(t); c.BridgeHoldSeq != 2 {
+		t.Fatalf("the fresh hold's seq = %d, want 2", c.BridgeHoldSeq)
+	}
+	if act, _ := cl.tick(3200, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeFEC {
+		t.Fatalf("the fresh sustain's completion = %v, want closeFEC (a new episode fires on its own sustain)", act)
+	}
+}
+
+// Leg: the load cover's lifecycle in main.go's
+// sequence — the tracker half of the settle mark
+// (no request before the runtime stands observed),
+// the request standing in the contract, and the
+// census cancels: the focus lock's end, the death
+// road's, the disarm's (all the same endLoadHold),
+// the supersession precision (a suspicion hold that
+// bumped the seq inside the settle window is not
+// the load cover's to kill), and the sync's
+// abandoned-seq cancel.
+func TestBridgeLoadHoldLifecycle(t *testing.T) {
+	swapBridgeContract(t, bridgeSeed)
+	var lh bridgeLoadHold
+
+	// The settle mark's tracker half: nothing before
+	// the runtime stands observed.
+	if ab := lh.sync(5); ab != 0 {
+		t.Fatalf("the first sync abandoned seq %d, want 0", ab)
+	}
+	if lh.ready() {
+		t.Fatal("ready before the runtime was observed")
+	}
+	lh.noteRuntime()
+	if !lh.ready() {
+		t.Fatal("not ready with the runtime observed and no hold standing")
+	}
+	// The request (main.go's sequence at the settle).
+	seq := requestBridgeHold("")
+	lh.begin(seq)
+	if c := readBridgeContract(t); !c.BridgeHold || c.BridgeHoldSeq != seq {
+		t.Fatalf("the load hold does not stand: %+v", c)
+	}
+	if lh.ready() {
+		t.Fatal("ready while a load hold stands")
+	}
+	// The focus lock's cancel (the designed end).
+	if got, wrote := endLoadHold(&lh); got != seq || !wrote {
+		t.Fatalf("the lock's endLoadHold = (%d, %v), want (%d, true)", got, wrote, seq)
+	}
+	if c := readBridgeContract(t); c.BridgeHold {
+		t.Fatalf("the lock's cancel did not clear the hold: %+v", c)
+	}
+	// The death road's cancel: same shape, next session.
+	lh.sync(6)
+	lh.noteRuntime()
+	seq = requestBridgeHold("")
+	lh.begin(seq)
+	if got, wrote := endLoadHold(&lh); got != seq || !wrote {
+		t.Fatalf("the death road's endLoadHold = (%d, %v), want (%d, true)", got, wrote, seq)
+	}
+	// The supersession precision: a suspicion request
+	// inside the settle window bumps the seq; the load
+	// cover's end then clears NOTHING (the standing
+	// hold is the suspicion's, ended by its own law).
+	lh.sync(7)
+	lh.noteRuntime()
+	seq = requestBridgeHold("")
+	lh.begin(seq)
+	suspectSeq := requestBridgeHold("")
+	if suspectSeq == seq {
+		t.Fatal("the suspicion request did not bump the seq")
+	}
+	if got, wrote := endLoadHold(&lh); got != seq || wrote {
+		t.Fatalf("the superseded endLoadHold = (%d, %v), want (%d, false)", got, wrote, seq)
+	}
+	if c := readBridgeContract(t); !c.BridgeHold || c.BridgeHoldSeq != suspectSeq {
+		t.Fatalf("the load cancel killed the suspicion's hold: %+v", c)
+	}
+	cancelBridgeHold() // the suspicion's own road, for a clean sheet
+	// The sync's abandoned road: a session that moves
+	// on under a standing load hold leaves its seq for
+	// the caller to cancel by number.
+	lh.sync(8)
+	lh.noteRuntime()
+	seq = requestBridgeHold("")
+	lh.begin(seq)
+	ab := lh.sync(9)
+	if ab != seq {
+		t.Fatalf("the sync abandoned %d, want the standing %d", ab, seq)
+	}
+	if !cancelHoldSeq(ab) {
+		t.Fatal("cancelHoldSeq did not clear the abandoned hold")
+	}
+	if c := readBridgeContract(t); c.BridgeHold {
+		t.Fatalf("the abandoned hold still stands: %+v", c)
+	}
+	if lh.ready() || lh.standing() {
+		t.Fatal("the tracker did not reset onto the new session")
+	}
+}
+
 // Leg (the wiring, evaporation): the editor loses the
 // foreground during the wait — the exit is not
 // standing. The stage evaporates, the cancel clears

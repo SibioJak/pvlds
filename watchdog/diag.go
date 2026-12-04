@@ -22,6 +22,24 @@ package main
 //	           a file dropped in mid-run arms the NEXT
 //	           session, never a half-changed one.
 //
+// FIX175 adds the bridge's three mode keys, each of
+// which restores one piece of 1.1.59 behaviour:
+//
+//	bridge=lazy    the bridge spawns WITHOUT --warm -
+//	               its OpenXR instance is created at
+//	               the first hold, as in 1.1.59. Read
+//	               at run start (the spawn decision).
+//	bridge=confirm no suspicion stage: the exit hold
+//	               is requested only on the detector's
+//	               confirmed fire, as in 1.1.59.
+//	               Latched per session like bridge=off.
+//	bridge=noload  no load cover: no bridge hold is
+//	               requested at a session's settle.
+//	               Latched per session like bridge=off.
+//
+// bridge=off dominates the modes (no spawn, no holds
+// of any kind); the modes combine freely otherwise.
+//
 // (FIX152's spawn_delay_sec key stood here in
 // 1.1.37–1.1.39: the cold spawn's settle delay. FIX155
 // removed the cold spawn, and the key died with it -
@@ -46,9 +64,12 @@ import (
 
 // diagState is what one read of pvlds_diag.txt decided.
 type diagState struct {
-	present   bool // the file was there (its contents may still be junk)
-	herdOff   bool // it carries herd=off
-	bridgeOff bool // FIX174: it carries bridge=off
+	present       bool // the file was there (its contents may still be junk)
+	herdOff       bool // it carries herd=off
+	bridgeOff     bool // FIX174: it carries bridge=off
+	bridgeLazy    bool // FIX175: it carries bridge=lazy (spawn without --warm)
+	bridgeConfirm bool // FIX175: it carries bridge=confirm (no suspicion stage)
+	bridgeNoload  bool // FIX175: it carries bridge=noload (no load cover)
 }
 
 // readDiag reads and parses the diag file in dir.
@@ -68,6 +89,15 @@ func readDiag(dir string) diagState {
 		}
 		if k == "bridge" && v == "off" {
 			st.bridgeOff = true
+		}
+		if k == "bridge" && v == "lazy" {
+			st.bridgeLazy = true
+		}
+		if k == "bridge" && v == "confirm" {
+			st.bridgeConfirm = true
+		}
+		if k == "bridge" && v == "noload" {
+			st.bridgeNoload = true
 		}
 	}
 	return st
