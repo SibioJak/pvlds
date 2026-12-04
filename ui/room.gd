@@ -888,6 +888,13 @@ static var debug_bench: bool = false
 ## evidence the bulge hunt reads; see _bulge_dump_tick).
 ## Inert in every real run.
 static var debug_bulge_dump: bool = false
+## FIX177 BULGE negative-control seam (the harness env
+## PVLDS_FIX177_NC, set by Main before any room exists):
+## "oldlife" restores the warm-up card's pre-FIX177
+## lifetime (it stands until the wall's fill drains),
+## so the bulge smoke's rendered-extent leg fails by
+## name. Empty in every real run.
+static var debug_fix177_nc: String = ""
 static var _bulge_dump_booted: bool = false ## FIX166 BULGE: the file is truncated once per process (the first window's open) - the entry sequence rebuilds several times and every window's story must survive (the streaming window is never the last one)
 var _bulge_dump_until_msec: int = 0 ## FIX166 BULGE: the standing dump window's end (0 = no window open)
 var _bulge_dump_frames: int = 0 ## FIX166 BULGE: frames written in the standing window
@@ -14224,10 +14231,24 @@ func _process(delta: float) -> void:
 	_telemetry_start_if_needed()
 	if _warmup_quad != null:
 		# FIX162 (§4.7): the boot warm-up card's watch — it
-		# stands until the wall is ready and it has certainly
-		# been drawn (90 frames), then it leaves.
+		# stands until it has certainly been drawn (90
+		# frames), then it leaves. FIX177 (the bulge): its
+		# commission ends when the first wall is BUILT
+		# (_gen >= 1 — the real wall, wearing the same
+		# shader, is seated and drawing); it no longer
+		# waits for the fill to drain (wall_ready). The
+		# card stands at (0, 1.3, -2.2), 2.2 m from the
+		# eye against the wall's 3.6 m, so while a slow
+		# rig's faces streamed in it stood in the
+		# revealed room dead centre at ~1.6x a wall
+		# card's apparent size — the field's bulge, a
+		# dark tile over the centre-middle card. The
+		# PVLDS_FIX177_NC=oldlife seam restores the
+		# fill-drain lifetime so the bulge smoke's
+		# rendered-extent leg fails by name.
 		_warmup_frames += 1
-		if wall_ready and _warmup_frames > 90:
+		var warmup_done: bool = wall_ready or (debug_fix177_nc != "oldlife" and _gen >= 1)
+		if warmup_done and _warmup_frames > 90:
 			_warmup_quad.queue_free()
 			_warmup_quad = null
 	var telemetry_motion_was_active: bool = _swing_active or _roll_dir != 0 or absf(_swing_vel) > 0.0001

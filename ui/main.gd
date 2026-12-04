@@ -684,12 +684,14 @@ var _sr_captured: bool = false
 var _sr_roll_saw: bool = false
 var _sr_roll_never: bool = true
 var _sr_start_col: int = -1
-var _smoke_bulge: bool = false ## --pvlds-smoke-bulge: FIX166 - the wall bulge's conviction legs. Boots on the landing fixture with PVLDS_BULGE_DUMP set and the art feed delay-stretched by the runner (the field bulge lives in a streaming wall load), reads the entry rebuilds' transform dump back, and names any node that stood taller than 1.4x card height (the bulge: one centre tile at ~2x while the faces stream in). PASS is the law (no node convicts); a FAIL names the convicted node + mechanism - that failure IS the hunt's evidence.
+var _smoke_bulge: bool = false ## --pvlds-smoke-bulge: FIX166 - the wall bulge's conviction legs. Boots on the landing fixture with PVLDS_BULGE_DUMP set and the art feed delay-stretched by the runner (the field bulge lives in a streaming wall load), reads the entry rebuilds' transform dump back, and names any node that stood taller than 1.4x card height (the bulge: one centre tile at ~2x while the faces stream in). PASS is the law (no node convicts); a FAIL names the convicted node + mechanism - that failure IS the hunt's evidence. FIX177: the dump legs stand, and a RENDERED-extent leg joins them - the bulge was convicted in the field as the boot warm-up card (a room child at 2.2 m, never a panel, so the dump is blind to it by construction): grabs collected across the entry stream measure the rendered dark run at the frame's centre against the wall cards' own runs (law: <= 1.3x). PVLDS_FIX177_NC=oldlife restores the warm-up card's fill-drain lifetime so the leg fails by name.
 var _bulge_phase: int = 0 ## the bulge smoke's driver phase
 var _bulge_started: bool = false ## the bulge smoke's legs are running (async)
 var _bulge_done: bool = false ## the bulge smoke's legs are finished
 var _bulge_failures: int = 0 ## the bulge smoke's failed-leg count
 var _bulge_wait: int = 0 ## the bulge smoke's driver frame counter
+var _bulge_grabs: Array = [] ## FIX177: rendered grabs collected across the ENTRY stream (driver phase 0, while the room stands visible but the fill has not drained) - judged by _bulge_render_leg, the rendered-extent leg the panel-only dump cannot serve
+var _bulge_grab_tick: int = 0 ## FIX177: driver ticks between entry-stream grabs
 var _smoke_hold: bool = false ## --pvlds-smoke-hold: FIX166 - the stay-in-VR hold's contract-level legs. Boots on the landing fixture with a stub "VPX" (a sleeper process) and the dial ON: launch through the real _on_launch_requested, ride the load cap to the settle, assert the launcher HOLDS (no quit, room frozen); FIX171: deliver a window close during the first hold and assert the ignored line stands in the witness, the process stands, and the beats continue past it (under PVLDS_HOLD_NC=obeyclose the same delivery must kill the app by the confessed window-close road - the runner judges that mode); kill the stub and let the REAL watchdog signal the return through the contract, assert the room resumes in place (unfrozen, origin consumed, intentional-exit flag reset); launch a second time and assert the hold re-arms; finally stamp the hold-exit as the watchdog's gesture watcher would and let the app exit through its disarm - the RUNNER judges that leg from the contract + exit code. Proves the contract loop end to end; it does NOT prove the headset view (no XR session exists on this bench) - the field run is the hold's look judge.
 var _hold_phase: int = 0 ## the hold smoke's driver phase
 var _hold_started: bool = false ## the hold smoke's legs are running (async)
@@ -1249,6 +1251,11 @@ func _ready() -> void:
 	# per-frame transforms across every wall rebuild's
 	# first ~2 s (see RoomView._bulge_dump_tick).
 	RoomView.debug_bulge_dump = OS.has_environment("PVLDS_BULGE_DUMP")
+	# FIX177 BULGE NC seam (PVLDS_FIX177_NC=oldlife): the
+	# warm-up card keeps its pre-FIX177 fill-drain
+	# lifetime, so the bulge smoke's rendered-extent leg
+	# fails by name (see RoomView.debug_fix177_nc).
+	RoomView.debug_fix177_nc = OS.get_environment("PVLDS_FIX177_NC")
 	# FIX165 HOLD TEST seam (PVLDS_HOLD_NC=neverquit): the
 	# hand-off marks the session live but never quits - see
 	# _hold_nc_neverquit. FIX166: a bench force-on only; the
@@ -19687,6 +19694,19 @@ func _hd_legs_inprocess_async() -> void:
 func _drive_bulge_smoke() -> void:
 	match _bulge_phase:
 		0:
+			# FIX177: collect rendered grabs across the
+			# entry stream — the room visible, the fill
+			# still landing. The bulge lives in exactly
+			# this window (it is gone by wall_ready), so
+			# the rendered-extent leg's evidence must be
+			# taken here, not after.
+			if _room != null and _room.visible and not _room.wall_ready:
+				_bulge_grab_tick += 1
+				if _bulge_grab_tick >= 10 and _bulge_grabs.size() < 80:
+					_bulge_grab_tick = 0
+					var gimg: Image = get_viewport().get_texture().get_image()
+					if gimg != null and not gimg.is_empty():
+						_bulge_grabs.append(gimg)
 			if _room != null and _room.visible and _room.wall_ready:
 				_bulge_wait = 0
 				_bulge_phase = 1
@@ -19729,8 +19749,98 @@ func _bulge_finish() -> void:
 		get_tree().quit(1)
 
 
+## FIX177: the rendered-extent leg. The FIX166 dump
+## reads panel nodes; the bulge was never a panel —
+## it was the boot warm-up card, a room child standing
+## at 2.2 m in front of the 3.6 m wall, wearing the
+## placeholder's solid colour for as long as the fill
+## took to drain. Only a rendered frame can judge
+## that: across the entry-stream grabs collected in
+## phase 0, measure the placeholder-dark run that
+## covers the frame's centre pixel against the median
+## placeholder-dark run beside it (the wall's own
+## unbound cards, one card wide each). A stand-in at
+## 2.2 m reads ~1.6x a card's run; the law is 1.3x.
+func _bulge_render_leg() -> void:
+	_bulge_expect(_bulge_grabs.size() >= 2,
+		"bulge render: the entry stream was observed (%d grabs collected)" % _bulge_grabs.size())
+	var worst_ratio: float = 0.0
+	var worst_desc: String = ""
+	for gi: int in range(_bulge_grabs.size()):
+		var img: Image = _bulge_grabs[gi] as Image
+		var m: Array = _bulge_centre_extent(img)
+		if m.is_empty():
+			continue
+		var ratio: float = float(m[2])
+		print("  bulge render: grab %d - centre dark run %d px vs median card run %.1f px (ratio %.2f)" % [
+			gi, int(m[0]), float(m[1]), ratio])
+		if ratio > worst_ratio:
+			worst_ratio = ratio
+			worst_desc = "grab %d: centre run %d px, median %.1f px" % [gi, int(m[0]), float(m[1])]
+	if worst_ratio > 1.3:
+		printerr("  BULGE RENDER CONVICT: the centre stood at %.2fx a card's width during the entry stream (%s) - an oversize dark stand-in in front of the wall (the warm-up card's seat)" % [worst_ratio, worst_desc])
+	_bulge_expect(worst_ratio <= 1.3,
+		"bulge render: no rendered dark extent at the centre exceeded 1.3x a card's width during the entry stream (worst %.2f)" % worst_ratio)
+
+
+## FIX177: one grab's centre measurement — the
+## placeholder-dark runs along a band of rows around
+## the frame's vertical centre. Returns
+## [suspect_width, median_reference_width, ratio] for
+## the worst row in the band, or [] when the frame's
+## centre carries no placeholder-dark run with at
+## least two reference runs beside it. Placeholder-
+## dark: the solid (0.07, 0.07, 0.11) the unbound
+## faces and the warm-up card both wear, told from
+## the near-black starfield by its navy tint.
+func _bulge_centre_extent(img: Image) -> Array:
+	var w: int = img.get_width()
+	var h: int = img.get_height()
+	if w == 0 or h == 0:
+		return []
+	var worst: Array = []
+	var worst_ratio: float = -1.0
+	var y: int = maxi(0, h / 2 - 24)
+	var y_last: int = mini(h - 1, h / 2 + 24)
+	while y <= y_last:
+		var runs: Array = []
+		var run_start: int = -1
+		for x: int in range(w + 1):
+			var dark: bool = false
+			if x < w:
+				var px: Color = img.get_pixel(x, y)
+				dark = absf(px.r - 0.07) < 0.04 and absf(px.g - 0.07) < 0.04 \
+					and absf(px.b - 0.11) < 0.05 and px.b > px.r + 0.015
+			if dark and run_start < 0:
+				run_start = x
+			elif not dark and run_start >= 0:
+				runs.append([run_start, x - run_start])
+				run_start = -1
+		var suspect: int = 0
+		var refs: Array = []
+		for r: Array in runs:
+			var st: int = int(r[0])
+			var wd: int = int(r[1])
+			if st <= w / 2 and w / 2 < st + wd:
+				suspect = wd
+			elif wd >= 8:
+				refs.append(float(wd))
+		if suspect >= 20 and refs.size() >= 2:
+			refs.sort()
+			var med: float = float(refs[refs.size() / 2]) if refs.size() % 2 == 1 \
+				else 0.5 * (float(refs[refs.size() / 2 - 1]) + float(refs[refs.size() / 2]))
+			if med > 0.0:
+				var ratio: float = float(suspect) / med
+				if ratio > worst_ratio:
+					worst_ratio = ratio
+					worst = [suspect, med, ratio]
+		y += 6
+	return worst
+
+
 func _bulge_legs_async() -> void:
 	_bulge_expect(RoomView.debug_bulge_dump, "bulge: the dump seam stands (PVLDS_BULGE_DUMP set by the runner)")
+	_bulge_render_leg()
 	# The streaming rebuild is triggered from here, once
 	# the room is up and frames flow freely: the runner's
 	# delay proxy stretches the art feed, so THIS rebuild's
