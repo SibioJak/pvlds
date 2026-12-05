@@ -1256,6 +1256,13 @@ func _ready() -> void:
 	# lifetime, so the bulge smoke's rendered-extent leg
 	# fails by name (see RoomView.debug_fix177_nc).
 	RoomView.debug_fix177_nc = OS.get_environment("PVLDS_FIX177_NC")
+	# FIX184 NC seam (PVLDS_FIX184_NC=pressedland): the
+	# rail landing after a filter press takes the
+	# PRESSED stop again, even when the empty-filter
+	# guard put ALL in force, so the backstep smoke's
+	# fix184 legs fail by name (see
+	# RoomView.debug_fix184_nc).
+	RoomView.debug_fix184_nc = OS.get_environment("PVLDS_FIX184_NC")
 	# FIX165 HOLD TEST seam (PVLDS_HOLD_NC=neverquit): the
 	# hand-off marks the session live but never quits - see
 	# _hold_nc_neverquit. FIX166: a bench force-on only; the
@@ -33701,6 +33708,38 @@ func _bs_legs_async() -> void:
 	_bs_exit_fired = false
 	await _bs_feed_button(JOY_BUTTON_B)
 	_bs_expect(_bs_exit_fired, "all b: BACK from ALL exits")
+	# ---- FIX184: an emptied filter lands on the filter
+	# in force ----
+	# Control first: a NON-empty press still lands on
+	# the pressed stop, exactly as before this round.
+	_room._handle_rail("filter:favorites")
+	await _bs_wait_frames(10)
+	_bs_expect(_bs_standing("favorites") and _room.focused_quad() == _room.rail_quad("filter:favorites"),
+		"fix184 control: a non-empty FAVORITES press lands on the pressed stop")
+	# Empty FAVORITES out from under the press: the
+	# guard falls back to ALL (banner up), and the
+	# landing must name the filter IN FORCE — the ALL
+	# stop — never the pressed one.
+	_room._store.set_favorite(games[0].game_id, false)
+	_room._store.set_favorite(games[1].game_id, false)
+	_room._store.save_to_disk()
+	_room._handle_rail("filter:favorites")
+	await _bs_wait_frames(10)
+	_bs_expect(_bs_standing("all") and _room._visible_games.size() == all_count and _room._filter_note != "",
+		"fix184 empty: an emptied FAVORITES press falls back to ALL, banner up")
+	_bs_expect(_room.focused_quad() == _room.rail_quad("filter:all"),
+		"fix184 empty: focus lands on the ALL stop - the filter in force, not the pressed one")
+	# And B from that landing is B-in-ALL: the exit
+	# fires. (Pre-FIX184 the focus sat on the dead
+	# FAVORITES stop, and the same press was reached
+	# only by falling through the back-step — the
+	# shape is the same exit, but the player got
+	# there with the rail lying about where they
+	# stood.)
+	_bs_exit_fired = false
+	await _bs_feed_button(JOY_BUTTON_B)
+	_bs_expect(_bs_exit_fired,
+		"fix184 empty: B from the ALL landing exits, as B-in-ALL")
 	# ---- B's arming is NOT judged here: it is the held
 	# variant's whole boot (--pvlds-smoke-backstep-held,
 	# B pinned from _ready - the dpadexit pattern). An
@@ -34885,6 +34924,72 @@ func _run_core_test() -> void:
 		"fix180: a game without art names nothing (the plain dark card)", failures)
 	_expect(LaunchService.bridge_card_art_for(null) == "",
 		"fix180: no game names nothing", failures)
+	# FIX184: the watchdog lock. The launcher's probe
+	# parses the lock and judges NOTHING from it (the
+	# pid-only trust was the defect); ensure_watchdog
+	# defers the judgement to the watchdog's own start
+	# law, which reads the pid's process image. The
+	# parse legs stand everywhere; the behaviour legs
+	# need a real watchdog binary, named by the
+	# runner through PVLDS_WATCHDOG_PATH (the floor
+	# stages the bench build there) — without it they
+	# stand down with an info line, never a verdict.
+	var fix184_lock: String = LaunchService.watchdog_lock_path_absolute()
+	var fix184_lock_backup: String = ""
+	var fix184_lock_had: bool = FileAccess.file_exists(fix184_lock)
+	if fix184_lock_had:
+		fix184_lock_backup = FileAccess.get_file_as_string(fix184_lock)
+		DirAccess.remove_absolute(fix184_lock)
+	_expect(LaunchService.watchdog_lock_pid() == 0,
+		"fix184: no lock file reads as no pid", failures)
+	_expect(_write_text_file(fix184_lock, "not-a-pid"),
+		"fix184: the garbage lock fixture writes", failures)
+	_expect(LaunchService.watchdog_lock_pid() == 0,
+		"fix184: a garbage lock reads as no pid", failures)
+	_expect(_write_text_file(fix184_lock, "%d" % OS.get_process_id()),
+		"fix184: the planted lock fixture writes", failures)
+	_expect(LaunchService.watchdog_lock_pid() == OS.get_process_id(),
+		"fix184: the probe reads the planted pid back, unjudged", failures)
+	if OS.has_environment("PVLDS_WATCHDOG_PATH") and OS.get_environment("PVLDS_WATCHDOG_PATH") != "":
+		# The planted pid is THIS process: alive, and
+		# its image is the test binary — provably not
+		# the watchdog. A benign contract stands so
+		# the watchdog that takes the watch has
+		# nothing to act on.
+		var fix184_benign: WatchdogContract = WatchdogContract.new()
+		_expect(fix184_benign.save_to_disk(),
+			"fix184: the benign contract saves", failures)
+		var fix184_svc: LaunchService = LaunchService.new()
+		_expect(fix184_svc.ensure_watchdog(),
+			"fix184: ensure spawns against the planted stranger lock", failures)
+		var fix184_wd_pid: int = 0
+		for i: int in range(100):
+			var seen_pid: int = LaunchService.watchdog_lock_pid()
+			if seen_pid > 0 and seen_pid != OS.get_process_id() and OS.is_process_running(seen_pid):
+				fix184_wd_pid = seen_pid
+				break
+			OS.delay_msec(50)
+		_expect(fix184_wd_pid > 0,
+			"fix184: the spawned watchdog judged the planted lock stale and took the watch (the lock now names its own pid)", failures)
+		if fix184_wd_pid > 0:
+			# A second ensure spawns a second judge,
+			# which must stand down before the real
+			# watchdog: the lock keeps naming the
+			# first watchdog — no twin, no
+			# displacement.
+			_expect(fix184_svc.ensure_watchdog(),
+				"fix184: the second ensure spawns its judge", failures)
+			OS.delay_msec(1500)
+			_expect(LaunchService.watchdog_lock_pid() == fix184_wd_pid and OS.is_process_running(fix184_wd_pid),
+				"fix184: the standing watchdog is not displaced by the second ensure (the lock still names it)", failures)
+			OS.kill(fix184_wd_pid)
+			OS.delay_msec(200)
+	else:
+		print("  info - fix184: PVLDS_WATCHDOG_PATH unset - the ensure behaviour legs stand down (the Go tests carry the judgement)")
+	if fix184_lock_had:
+		_write_text_file(fix184_lock, fix184_lock_backup)
+	elif FileAccess.file_exists(fix184_lock):
+		DirAccess.remove_absolute(fix184_lock)
 	if contract_backup != "":
 		var cf: FileAccess = FileAccess.open(contract_file, FileAccess.WRITE)
 		if cf != null:

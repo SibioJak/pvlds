@@ -69,6 +69,26 @@ func samePath(a, b string) bool {
 	return strings.EqualFold(filepathClean(a), filepathClean(b))
 }
 
+// lockHolderImage is the FIX184 evidence leaf
+// (lock_logic.go): what the lock pid's process image
+// is, judged against the watchdog's own exe. An
+// unreadable image — or an unknown own path, which
+// makes every comparison meaningless — answers
+// lockImageUnknown, never a conviction.
+func lockHolderImage(pid int, ownExe string) (lockImageState, string) {
+	if ownExe == "" {
+		return lockImageUnknown, ""
+	}
+	img := processImagePath(pid)
+	if img == "" {
+		return lockImageUnknown, ""
+	}
+	if samePath(img, ownExe) {
+		return lockImageWatchdog, img
+	}
+	return lockImageOther, img
+}
+
 func filepathClean(p string) string {
 	return strings.ReplaceAll(p, "/", "\\")
 }

@@ -47,6 +47,31 @@ func findPIDsByExe(exePath string) []int {
 	return out
 }
 
+// lockHolderImage is the FIX184 evidence leaf
+// (lock_logic.go): the lock pid's image is its
+// /proc exe symlink, judged against the watchdog's
+// own exe (both sides symlink-resolved). An
+// unreadable link — or an unknown own path —
+// answers lockImageUnknown, never a conviction.
+func lockHolderImage(pid int, ownExe string) (lockImageState, string) {
+	if ownExe == "" {
+		return lockImageUnknown, ""
+	}
+	target, err := filepath.EvalSymlinks(ownExe)
+	if err != nil {
+		target = ownExe
+	}
+	link, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "exe"))
+	if err != nil {
+		return lockImageUnknown, ""
+	}
+	link = strings.TrimSuffix(link, " (deleted)")
+	if link == target {
+		return lockImageWatchdog, link
+	}
+	return lockImageOther, link
+}
+
 // terminateProcess is the hard stop behind the PINemHi exit
 // close's grace (pinemhi.go): SIGTERM, which a well-behaved
 // watcher (and the smoke's stub) traps as its stop signal.

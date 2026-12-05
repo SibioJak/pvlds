@@ -107,16 +107,26 @@ static func resolve_watchdog_path() -> String:
 	return ""
 
 
-## The watchdog writes its own pid into the lock file when it starts;
-## a lock whose pid is dead is stale and safe to replace.
-static func is_watchdog_running() -> bool:
+## FIX184: the lock file's pid, parsed — and NOTHING
+## judged from it. The old is_watchdog_running()
+## trusted a live pid as proof of a watchdog; the
+## lock is removed only on a clean return, so a
+## crash/kill/shutdown leftover whose pid Windows
+## later recycled onto any other process read as
+## "running" and suppressed the watchdog for a
+## whole run. GDScript has no process-image API, so
+## the launcher cannot apply the law (alive AND the
+## image is the watchdog's exe) itself — the
+## watchdog applies it at its own start
+## (watchdog/lock_logic.go), and ensure_watchdog
+## below defers to that judgement. This probe
+## remains for the harness: 0 = no lock file, or
+## nothing parsable in it.
+static func watchdog_lock_pid() -> int:
 	var lock_abs: String = LaunchService.watchdog_lock_path_absolute()
 	if not FileAccess.file_exists(lock_abs):
-		return false
-	var pid: int = FileAccess.get_file_as_string(lock_abs).strip_edges().to_int()
-	if pid <= 0:
-		return false
-	return OS.is_process_running(pid)
+		return 0
+	return maxi(0, FileAccess.get_file_as_string(lock_abs).strip_edges().to_int())
 
 
 func spawn_watchdog() -> int:
@@ -231,13 +241,25 @@ static func spawn_game(plan: LaunchPlan) -> Dictionary:
 	return {"pid": -1, "game_pid": -1, "error": "the spawn helper never reported the game's pid"}
 
 
-## Make sure a watchdog is on duty; returns true when one is running
-## (already, or freshly spawned). When one is already running we do
-## NOT spawn a twin - it polls the contract file, so the fresh
-## contract written by checkin()/perform_launch() IS the hand-over.
+## Make sure a watchdog is on duty; returns true when a spawn
+## was made (the spawn itself then proves the duty — see
+## below). FIX184: this used to skip the spawn whenever the
+## lock named a live pid. That judgement is no longer the
+## launcher's to make: GDScript cannot read the pid's
+## process image, and a live pid alone proves nothing (a
+## stale lock's recycled pid suppressed the watchdog for a
+## whole run). So every ensure spawns, and the spawned
+## watchdog judges the lock with the image evidence only
+## it can see: a genuine watchdog on duty -> the spawn
+## stands down at its own lock check, having written
+## nothing and started no duty (no twin can persist); a
+## dead, absent or stranger-held lock -> the spawn takes
+## the watch (a live watchdog is never displaced: its
+## image always matches its own exe). The cost is one
+## short-lived spawn per ensure whose stand-down line
+## lands in the watchdog log — the receipt that the
+## check ran.
 func ensure_watchdog() -> bool:
-	if LaunchService.is_watchdog_running():
-		return true
 	return spawn_watchdog() > 0
 
 

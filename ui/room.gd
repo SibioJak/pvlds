@@ -895,6 +895,15 @@ static var debug_bulge_dump: bool = false
 ## so the bulge smoke's rendered-extent leg fails by
 ## name. Empty in every real run.
 static var debug_fix177_nc: String = ""
+## FIX184 negative-control seam (the harness env
+## PVLDS_FIX184_NC, set by Main before any room
+## exists): "pressedland" restores the pre-FIX184
+## rail landing — focus takes the stop that was
+## PRESSED even when the empty-filter guard has
+## since put a different filter in force — so the
+## backstep smoke's fix184 legs fail by name.
+## Empty in every real run.
+static var debug_fix184_nc: String = ""
 static var _bulge_dump_booted: bool = false ## FIX166 BULGE: the file is truncated once per process (the first window's open) - the entry sequence rebuilds several times and every window's story must survive (the streaming window is never the last one)
 var _bulge_dump_until_msec: int = 0 ## FIX166 BULGE: the standing dump window's end (0 = no window open)
 var _bulge_dump_frames: int = 0 ## FIX166 BULGE: frames written in the standing window
@@ -10459,7 +10468,19 @@ func _handle_rail(key: String, after_swap: Callable = Callable()) -> void:
 		_recompute_visible()
 		_rebuild_wall()
 		_persist_view()
-		_land_on_rail_stop(key)
+		# FIX184: the landing names the filter IN FORCE,
+		# not the one pressed. _recompute_visible's
+		# empty-filter guard may have rewritten _filter
+		# to ALL (the banner says why); landing on the
+		# pressed stop then left focus sitting on (say)
+		# VR while ALL stood lit — and B from there fell
+		# through _back_step_to_all (false in ALL) to
+		# the exit, quitting where the player expected
+		# "back". The NC restores the pressed landing.
+		if debug_fix184_nc == "pressedland":
+			_land_on_rail_stop(key)
+		else:
+			_land_on_rail_stop("filter:" + _filter)
 	elif key == "sort":
 		var idx: int = SORTS.find(_sort)
 		_sort = SORTS[(idx + 1) % SORTS.size()]

@@ -131,7 +131,7 @@ import (
 // session header line alongside the launcher version the
 // contract carries, so a field log names both halves of the
 // pair that produced it.
-const WatchdogVersion = "1.1.68"
+const WatchdogVersion = "1.1.69"
 
 type Contract struct {
 	Version int  `json:"version"`
@@ -371,6 +371,22 @@ func logf(format string, args ...interface{}) {
 	}
 }
 
+// lockStandDown leaves a starting watchdog's one
+// stand-down line (FIX184): the log is opened
+// append-only for just this line — never truncated,
+// never held — because the log belongs to the
+// watchdog that is already on duty.
+func lockStandDown(path, line string) {
+	lf, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		return
+	}
+	logFile = lf
+	logf("%s", line)
+	logFile.Close()
+	logFile = nil
+}
+
 // normalizeState maps the schema-v1 session spellings onto the v2
 // machine (loading = launcher resident, live = launcher exited), so
 // a contract written by either build generation is understood.
@@ -554,6 +570,51 @@ func main() {
 	logPath = filepath.Join(cdir, "pvlds_watchdog.log")
 	lockPath = filepath.Join(cdir, "pvlds_watchdog.lock")
 
+	// FIX184: the single-instance judgement runs BEFORE
+	// the log open and the lock write — it is the first
+	// thing a starting watchdog decides, and the only
+	// judge of the lock (the launcher cannot read a
+	// process image, so it spawns and lets this
+	// judgement stand it down or seat it; see
+	// lock_logic.go). The old order opened (and past
+	// 1 MB, truncated) the log before the check, so a
+	// standing-down twin could truncate the log the
+	// on-duty watchdog was writing; now a twin leaves
+	// only its one line, written append-only.
+	//
+	// The law: a lock counts as a live watchdog only
+	// when its pid is alive AND that pid's image is
+	// this exe. A live pid wearing any other image is
+	// a stale lock (a crash/kill/shutdown leftover
+	// whose pid Windows recycled) — it is named in
+	// the log and the watch is taken. An image that
+	// cannot be read proves nothing, so the run
+	// stands down rather than risk a twin.
+	var staleNote string
+	if data, err := os.ReadFile(lockPath); err == nil {
+		var pid int
+		if _, serr := fmt.Sscanf(string(data), "%d", &pid); serr == nil && pid > 0 && pid != os.Getpid() {
+			alive := processAlive(pid)
+			var img lockImageState
+			var imgPath string
+			if alive {
+				img, imgPath = lockHolderImage(pid, exe)
+			}
+			switch judgeLock(pid, os.Getpid(), alive, img) {
+			case lockOnDuty:
+				lockStandDown(logPath, fmt.Sprintf("watchdog: another instance (pid %d) is on duty; exiting", pid))
+				return
+			case lockUnproven:
+				lockStandDown(logPath, fmt.Sprintf("watchdog: the lock names live pid %d, but its image could not be read; standing down rather than risk a twin", pid))
+				return
+			case lockStale:
+				staleNote = fmt.Sprintf("watchdog: stale lock: pid %d's image is %s, not the watchdog (%s); taking the watch", pid, imgPath, exe)
+			}
+		}
+	}
+	os.WriteFile(lockPath, []byte(fmt.Sprintf("%d", os.Getpid())), 0644)
+	defer os.Remove(lockPath)
+
 	if lf, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644); err == nil {
 		logFile = lf
 		defer logFile.Close()
@@ -561,19 +622,9 @@ func main() {
 			logFile.Truncate(0)
 		}
 	}
-
-	// Single instance: a live lock means another watchdog already
-	// owns the watch. The running one polls the contract file, so
-	// the caller's fresh contract reaches it without a twin.
-	if data, err := os.ReadFile(lockPath); err == nil {
-		var pid int
-		if _, serr := fmt.Sscanf(string(data), "%d", &pid); serr == nil && pid > 0 && pid != os.Getpid() && processAlive(pid) {
-			logf("watchdog: another instance (pid %d) is on duty; exiting", pid)
-			return
-		}
+	if staleNote != "" {
+		logf("%s", staleNote)
 	}
-	os.WriteFile(lockPath, []byte(fmt.Sprintf("%d", os.Getpid())), 0644)
-	defer os.Remove(lockPath)
 	// PINemHi exit close (pinemhi.go): registered once the lock
 	// is held - i.e. this process IS the run's watchdog - and
 	// deferred past every return below. Under APPRUN every

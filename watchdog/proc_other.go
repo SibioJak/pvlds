@@ -10,6 +10,15 @@ import "errors"
 // unit-tested on Linux; the real leaves are proc_windows.go
 // (WM_CLOSE + TerminateProcess) and proc_linux.go (SIGTERM).
 
+// lockHolderImage has no leaf off Windows/Linux: no
+// process image can be read here, so the FIX184
+// judgement (lock_logic.go) reads lockImageUnknown
+// and the caller stands down — the no-twins side of
+// the law.
+func lockHolderImage(_ int, _ string) (lockImageState, string) {
+	return lockImageUnknown, ""
+}
+
 func terminateProcess(_ int) bool { return false }
 
 func closeProcessWindows(_ int) bool { return false }
