@@ -131,7 +131,7 @@ import (
 // session header line alongside the launcher version the
 // contract carries, so a field log names both halves of the
 // pair that produced it.
-const WatchdogVersion = "1.1.64"
+const WatchdogVersion = "1.1.65"
 
 type Contract struct {
 	Version int  `json:"version"`
@@ -243,6 +243,14 @@ type Contract struct {
 	// hold start, and no hold may inherit a stale
 	// value. The launcher only round-trips the field;
 	// this process is its only originator.
+	// FIX180: BridgeCardPath joins that discipline —
+	// every hold request writes it deliberately too,
+	// with the value cardPathForHold decides: the
+	// launcher's GameCardArtPath (the session's game
+	// art), or "" under the bridge=noart seam or when
+	// the game has no art. This process remains the
+	// field's only originator; the launcher never
+	// writes it.
 	// All six ride every merged write so neither side's
 	// saves ever drop the other's facts — a dropped
 	// field kills the design silently. Absent in
@@ -268,7 +276,25 @@ type Contract struct {
 	// loading session. Absent in contracts written
 	// before the field existed: "" - no window, the
 	// pre-feed behaviour for those builds' sessions.
-	GameTablePath      string `json:"game_table_path"`
+	GameTablePath string `json:"game_table_path"`
+	// GameCardArtPath is FIX180's bridge-card art feed:
+	// owned by the LAUNCHER, written on the launch arm
+	// (before its spawn) and cleared at check-in,
+	// exactly like GameTablePath above. It names the
+	// prepared face image the launcher wrote beside
+	// the contract (pvlds_bridge_card.png) for the
+	// launched game — "" when the game has no art.
+	// This process never originates or clears it: it
+	// round-trips through every merged write, and on
+	// a hold request it is COPIED into BridgeCardPath
+	// (this process's own field — see bridge.go's
+	// cardPathForHold) so the bridge shows the table's
+	// art on the load stand and on the exit hold,
+	// the session's game being the same at both ends.
+	// Absent in contracts written before the field
+	// existed: "" — the plain dark card, today's
+	// behaviour exactly. Schema stays v2.
+	GameCardArtPath    string `json:"game_card_art_path"`
 	GamePID            int    `json:"game_pid"`
 	GameStartedUnix    int64  `json:"game_started_unix"`
 	GameWindowSeenUnix int64  `json:"game_window_seen_unix"`
@@ -915,7 +941,7 @@ func main() {
 					// decided the spawn at run start; the
 					// line here is the session's record of
 					// the latch it will be judged by).
-					if !sessionDiag.bridgeOff && (sessionDiag.bridgeLazy || sessionDiag.bridgeConfirm || sessionDiag.bridgeNoload) {
+					if !sessionDiag.bridgeOff && (sessionDiag.bridgeLazy || sessionDiag.bridgeConfirm || sessionDiag.bridgeNoload || sessionDiag.bridgeNoart) {
 						modes := ""
 						if sessionDiag.bridgeLazy {
 							modes += " lazy"
@@ -925,6 +951,9 @@ func main() {
 						}
 						if sessionDiag.bridgeNoload {
 							modes += " noload"
+						}
+						if sessionDiag.bridgeNoart {
+							modes += " noart"
 						}
 						logf("watchdog: session %d: diag bridge modes:%s (pvlds_diag.txt)", c.SessionID, modes)
 					}
@@ -986,7 +1015,7 @@ func main() {
 					}
 				}
 				if freshSession && bridgeLoadGateArmed(sessionDiag.bridgeOff, sessionDiag.bridgeNoload, sessionBridge.live) {
-					seq := requestLoadStand()
+					seq := requestLoadStand(cardPathForHold(c, sessionDiag.bridgeNoart))
 					sessionBridgeLoad.begin(seq)
 					logf("watchdog: session %d: load stand requested at launch (seq %d) - the bridge stands through the load", c.SessionID, seq)
 				}
@@ -1433,7 +1462,7 @@ func main() {
 						seq := sessionSuspect.take(c.SessionID)
 						adopted := seq != 0
 						if !adopted {
-							seq = requestBridgeHold("")
+							seq = requestBridgeHold(cardPathForHold(c, sessionDiag.bridgeNoart))
 						}
 						sessionBridgeStage.begin(c.SessionID, seq, closerNowMs)
 						sessionCloser.stage = 0
@@ -1461,7 +1490,7 @@ func main() {
 				// from the fire above, as in 1.1.59.
 				if closerTicked && !sessionBridgeStage.waiting &&
 					bridgeSuspectGateArmed(sessionDiag.bridgeOff, sessionDiag.bridgeConfirm, sessionBridge.live) {
-					switch sessionSuspect.observe(c.SessionID, sessionCloser.suspicion(ws.playerHWND == 0)) {
+					switch sessionSuspect.observe(c.SessionID, sessionCloser.suspicion(ws.playerHWND == 0), cardPathForHold(c, sessionDiag.bridgeNoart)) {
 					case suspectRequested:
 						logf("watchdog: session %d: exit suspected; bridge hold requested (seq %d) ahead of the detector's confirmation", c.SessionID, sessionSuspect.seqStanding())
 					case suspectCancelled:

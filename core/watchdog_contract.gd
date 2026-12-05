@@ -138,6 +138,20 @@ extends RefCounted
 ##                    the one relaunch. (Schema v1 called these
 ##                    "launching" / "playing"; loads normalize them.)
 ##   game_exe_path    the VPX executable of the live session
+##   game_card_art_path  FIX180: LAUNCHER-owned: the bridge
+##                    card's art for the launched game - an
+##                    absolute path to the prepared face
+##                    image the launcher wrote beside the
+##                    contract (pvlds_bridge_card.png) at
+##                    perform_launch, or "" when the game
+##                    has no art. Written on the launch arm
+##                    (before the spawn) and cleared at
+##                    check-in, exactly like game_table_path.
+##                    The watchdog never originates it: on a
+##                    hold request it copies the value into
+##                    bridge_card_path (its own field), and
+##                    otherwise carries it through its merged
+##                    writes untouched. Schema stays v2.
 ##   game_table_path  FIX155: the launched build's full .vpx
 ##                    path, written by the launcher on the
 ##                    launch arm (before the spawn) and
@@ -236,6 +250,7 @@ var room_focused_unix_ms: int = 0
 var session_id: int = 0
 var session_state: String = "idle"
 var game_exe_path: String = ""
+var game_card_art_path: String = "" ## FIX180: launcher-owned (see the field note above).
 var game_table_path: String = ""
 var game_pid: int = 0
 var game_started_unix: int = 0
@@ -304,6 +319,7 @@ static func load_from_disk() -> WatchdogContract:
 	c.session_state = str(d.get("session_state", "idle"))
 	c.session_state = WatchdogContract.normalize_state(c.session_state)
 	c.game_exe_path = str(d.get("game_exe_path", ""))
+	c.game_card_art_path = str(d.get("game_card_art_path", ""))
 	c.game_table_path = str(d.get("game_table_path", ""))
 	c.game_pid = int(d.get("game_pid", 0))
 	c.game_started_unix = int(d.get("game_started_unix", 0))
@@ -349,6 +365,7 @@ func to_dictionary() -> Dictionary:
 	d["session_id"] = session_id
 	d["session_state"] = session_state
 	d["game_exe_path"] = game_exe_path
+	d["game_card_art_path"] = game_card_art_path
 	d["game_table_path"] = game_table_path
 	d["game_pid"] = game_pid
 	d["game_started_unix"] = game_started_unix

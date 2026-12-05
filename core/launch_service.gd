@@ -284,9 +284,71 @@ func checkin(config: PvldsConfig) -> WatchdogContract:
 	# the contract - the consumed session's name feed
 	# goes with it (a boot never inherits a table name).
 	c.game_table_path = ""
+	# FIX180: the same for the bridge card's art feed -
+	# a boot never inherits a table's art either.
+	c.game_card_art_path = ""
 	c.save_to_disk()
 	ensure_watchdog()
 	return c
+
+
+## FIX180: the bridge card's image file - ONE file beside
+## the contract, overwritten by every launch that has art.
+## The bridge (a native process) names it through the
+## contract, so the field that names it must carry the
+## ABSOLUTE path; the save below goes through the user://
+## spelling of the same file.
+const BRIDGE_CARD_FILE_NAME: String = "pvlds_bridge_card.png"
+
+
+static func bridge_card_path_absolute() -> String:
+	return WatchdogContract.contract_dir_absolute().path_join(BRIDGE_CARD_FILE_NAME)
+
+
+## FIX180: the launched game's bridge-card art, as an
+## absolute path for the contract's game_card_art_path -
+## or "" when the game has no art to show.
+##
+## Why a write-out (the brief's road (c)): the prepared
+## face - TextureFactory.prepare_face_image's 496x864
+## cover-crop - exists only in memory (the room's pump
+## holds it for its texture upload; no file anywhere
+## keeps it), and the cached files that DO exist are
+## the wrong shape for a contract the bridge reads:
+## the author-shot cache serves only shot-faced games,
+## and a side image can be WebP (outside the bridge's
+## PNG/JPG/BMP decode set), multi-megapixel, or
+## landscape. So the face is resolved through the ONE
+## resolver the wall itself uses - GameEntry.face_path()
+## (the author shot first, then the standing chain,
+## with the pair backglass's ON-half mapping) - loaded,
+## run through the ONE preparation the wall faces get
+## (prepare_face_image at the card's own pixel size),
+## and saved as a PNG beside the contract. The bridge
+## card then wears exactly the portrait the wall card
+## wears, in a format it always decodes.
+##
+## Every failure answers "" (the plain dark card):
+## art is a dressing on the launch, never a reason for
+## one to fail. A game with no art also answers "" -
+## and since the field then names nothing, a previous
+## launch's file standing beside the contract is never
+## referenced and can never show.
+static func bridge_card_art_for(game: GameEntry) -> String:
+	if game == null:
+		return ""
+	var face: String = game.face_path()
+	if face == "":
+		return ""
+	var img: Image = Image.new()
+	if img.load(face) != OK or img.is_empty():
+		return ""
+	var prepared: Image = TextureFactory.prepare_face_image(img, RoomView.CARD_FACE_PX)
+	if prepared == null or prepared.is_empty():
+		return ""
+	if prepared.save_png("user://".path_join(BRIDGE_CARD_FILE_NAME)) != OK:
+		return ""
+	return LaunchService.bridge_card_path_absolute()
 
 
 ## Play. On success (result["ok"]) VPX is spawned and loading; the
@@ -337,6 +399,16 @@ func perform_launch(config: PvldsConfig, state: StateStore, game: GameEntry, bui
 	# is saved below, before the spawn, so the window is
 	# up before VPX's script initialises).
 	c.game_table_path = plan.table_path
+	# FIX180: the bridge card's art feed rides the same
+	# arm - the launched game's prepared face, written
+	# out beside the contract by bridge_card_art_for
+	# (below) BEFORE this save, hence before the spawn:
+	# the watchdog's take-up tick reads it when it
+	# requests the load stand, and its exit holds copy
+	# it again (the session's game is the same at both
+	# ends). "" when the game has no art - the card
+	# then stands plain dark, as it always has.
+	c.game_card_art_path = LaunchService.bridge_card_art_for(game)
 	c.game_pid = 0
 	c.game_window_seen_unix = 0
 	c.runtime_seen_unix = 0

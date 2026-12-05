@@ -39,6 +39,18 @@ package main
 //	               the settle-time load cover).
 //	               Latched per session like bridge=off.
 //
+// FIX180 adds a fourth mode key:
+//
+//	bridge=noart   the bridge card stands plain dark:
+//	               every hold request writes an empty
+//	               bridge_card_path, so the launched
+//	               game's art (the contract's
+//	               game_card_art_path) is never copied
+//	               onto the card. No other bridge
+//	               behaviour changes — holds, stands,
+//	               recycling and the seams all stand.
+//	               Latched per session like bridge=off.
+//
 // bridge=off dominates the modes (no spawn, no holds
 // of any kind); the modes combine freely otherwise.
 //
@@ -72,6 +84,7 @@ type diagState struct {
 	bridgeLazy    bool // FIX175: it carries bridge=lazy (spawn without --warm)
 	bridgeConfirm bool // FIX175: it carries bridge=confirm (no suspicion stage)
 	bridgeNoload  bool // FIX175: it carries bridge=noload (no load stand, FIX178)
+	bridgeNoart   bool // FIX180: it carries bridge=noart (the card stands plain dark)
 }
 
 // readDiag reads and parses the diag file in dir.
@@ -100,6 +113,9 @@ func readDiag(dir string) diagState {
 		}
 		if k == "bridge" && v == "noload" {
 			st.bridgeNoload = true
+		}
+		if k == "bridge" && v == "noart" {
+			st.bridgeNoart = true
 		}
 	}
 	return st

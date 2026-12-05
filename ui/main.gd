@@ -34778,6 +34778,56 @@ func _run_core_test() -> void:
 	_expect(WatchdogContract.load_from_disk().room_focused_unix_ms == 4242424242,
 		"fix174: the stamp lands once per boot (a later rise rewrites nothing)", failures)
 	_room_focus_stamped = false
+	# FIX180: the bridge card's art feed. The launcher-owned
+	# game_card_art_path round-trips through the contract
+	# class; a contract written before the field existed
+	# loads it empty. The resolver (LaunchService.
+	# bridge_card_art_for - the write-out road) names the
+	# written PNG for a game with art and "" for a game
+	# without; the written file exists beside the contract
+	# and decodes at the card face's own size, whatever
+	# shape or format the game's face arrived in.
+	contract.game_card_art_path = "C:/cards/pharaoh.png"
+	_expect(contract.save_to_disk(), "fix180: contract carrying the art feed saves", failures)
+	var contract8: WatchdogContract = WatchdogContract.load_from_disk()
+	_expect(contract8.game_card_art_path == "C:/cards/pharaoh.png",
+		"fix180: the art feed round-trips (launcher-owned)", failures)
+	var written8: Dictionary = contract8.to_dictionary()
+	_expect(str(written8.get("game_card_art_path", "")) == "C:/cards/pharaoh.png",
+		"fix180: the written contract carries the art key", failures)
+	_expect(_write_text_file(contract_file, "{\"session_state\": \"live\"}"),
+		"fix180: pre-field contract written", failures)
+	var contract9: WatchdogContract = WatchdogContract.load_from_disk()
+	_expect(contract9.game_card_art_path == "",
+		"fix180: a contract without the art key loads it empty", failures)
+	var fix180_user: DirAccess = DirAccess.open("user://")
+	if fix180_user != null and not fix180_user.dir_exists("core_test_fix180"):
+		fix180_user.make_dir("core_test_fix180")
+	var fix180_src: Image = Image.create(300, 200, false, Image.FORMAT_RGBA8)
+	fix180_src.fill(Color(0.8, 0.3, 0.2, 1.0))
+	var fix180_png: String = "user://core_test_fix180/face_src.png"
+	_expect(fix180_src.save_png(fix180_png) == OK, "fix180: the PNG face fixture saves", failures)
+	var fix180_game: GameEntry = GameEntry.new()
+	fix180_game.art_path = fix180_png
+	var fix180_card: String = LaunchService.bridge_card_art_for(fix180_game)
+	_expect(fix180_card == LaunchService.bridge_card_path_absolute() and fix180_card != "",
+		"fix180: a game with art names the bridge card file", failures)
+	_expect(FileAccess.file_exists(fix180_card),
+		"fix180: the bridge card file exists beside the contract", failures)
+	var fix180_img: Image = Image.new()
+	_expect(fix180_img.load(fix180_card) == OK and fix180_img.get_size() == RoomView.CARD_FACE_PX,
+		"fix180: the written card image decodes at the face size (496x864, cover-cropped from landscape)", failures)
+	var fix180_webp: String = "user://core_test_fix180/face_src.webp"
+	_expect(fix180_src.save_webp(fix180_webp) == OK, "fix180: the WebP face fixture saves", failures)
+	var fix180_wgame: GameEntry = GameEntry.new()
+	fix180_wgame.art_path = fix180_webp
+	_expect(LaunchService.bridge_card_art_for(fix180_wgame) == LaunchService.bridge_card_path_absolute(),
+		"fix180: a WebP face still lands as a PNG the bridge can decode", failures)
+	var fix180_bare: GameEntry = GameEntry.new()
+	_expect(LaunchService.bridge_card_art_for(fix180_bare) == "",
+		"fix180: a game without art names nothing (the plain dark card)", failures)
+	_expect(LaunchService.bridge_card_art_for(null) == "",
+		"fix180: no game names nothing", failures)
 	if contract_backup != "":
 		var cf: FileAccess = FileAccess.open(contract_file, FileAccess.WRITE)
 		if cf != null:

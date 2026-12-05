@@ -478,14 +478,14 @@ func TestBridgeSuspicionWiring(t *testing.T) {
 	if act, _ := cl.tick(1000, 5, "live", true, true, true, windowState{fgIsPlayer: true}); act != closeNone {
 		t.Fatalf("the excursion tick acted: %v", act)
 	}
-	if ev := suspect.observe(5, cl.suspicion(false)); ev != suspectNone {
+	if ev := suspect.observe(5, cl.suspicion(false), ""); ev != suspectNone {
 		t.Fatalf("the excursion tick's suspicion event = %v, want none", ev)
 	}
 	// The sustain's first tick: the suspicion requests.
 	if act, _ := cl.tick(1100, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeNone {
 		t.Fatalf("the sustain's first tick acted: %v", act)
 	}
-	if ev := suspect.observe(5, cl.suspicion(false)); ev != suspectRequested {
+	if ev := suspect.observe(5, cl.suspicion(false), ""); ev != suspectRequested {
 		t.Fatalf("the suspicion event = %v, want requested", ev)
 	}
 	c := readBridgeContract(t)
@@ -496,7 +496,7 @@ func TestBridgeSuspicionWiring(t *testing.T) {
 	if act, _ := cl.tick(1500, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeNone {
 		t.Fatalf("the mid-sustain tick acted: %v", act)
 	}
-	if ev := suspect.observe(5, cl.suspicion(false)); ev != suspectNone {
+	if ev := suspect.observe(5, cl.suspicion(false), ""); ev != suspectNone {
 		t.Fatalf("the mid-sustain event = %v, want none (one request per episode)", ev)
 	}
 	// The fire: the wiring takes the suspicion hold —
@@ -548,14 +548,14 @@ func TestBridgeSuspicionEvaporation(t *testing.T) {
 	if act, _ := cl.tick(1100, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeNone {
 		t.Fatalf("the sustain's first tick acted: %v", act)
 	}
-	if ev := suspect.observe(5, cl.suspicion(false)); ev != suspectRequested {
+	if ev := suspect.observe(5, cl.suspicion(false), ""); ev != suspectRequested {
 		t.Fatalf("the suspicion event = %v, want requested", ev)
 	}
 	// The player retakes the foreground: evaporation.
 	if act, _ := cl.tick(1500, 5, "live", true, true, true, windowState{fgIsPlayer: true}); act != closeNone {
 		t.Fatalf("the evaporation tick acted: %v", act)
 	}
-	if ev := suspect.observe(5, cl.suspicion(false)); ev != suspectCancelled {
+	if ev := suspect.observe(5, cl.suspicion(false), ""); ev != suspectCancelled {
 		t.Fatalf("the evaporation event = %v, want cancelled", ev)
 	}
 	if c := readBridgeContract(t); c.BridgeHold {
@@ -567,7 +567,7 @@ func TestBridgeSuspicionEvaporation(t *testing.T) {
 	if act, _ := cl.tick(1900, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeNone {
 		t.Fatalf("the fresh sustain's first tick acted: %v (a stale sustain would have fired)", act)
 	}
-	if ev := suspect.observe(5, cl.suspicion(false)); ev != suspectRequested {
+	if ev := suspect.observe(5, cl.suspicion(false), ""); ev != suspectRequested {
 		t.Fatalf("the fresh suspicion event = %v, want requested", ev)
 	}
 	if c := readBridgeContract(t); c.BridgeHoldSeq != 2 {
@@ -606,7 +606,7 @@ func TestBridgeLoadHoldLifecycle(t *testing.T) {
 	}
 	// The request at launch (main.go's sequence,
 	// gate armed): the stand stands with its cap.
-	seq := requestLoadStand()
+	seq := requestLoadStand("")
 	lh.begin(seq)
 	c := readBridgeContract(t)
 	if !c.BridgeHold || c.BridgeHoldSeq != seq {
@@ -637,7 +637,7 @@ func TestBridgeLoadHoldLifecycle(t *testing.T) {
 	if _, fresh := lh.sync(6); !fresh {
 		t.Fatal("session 6's take-up was not fresh")
 	}
-	seq = requestLoadStand()
+	seq = requestLoadStand("")
 	lh.begin(seq)
 	if got, wrote := endLoadHold(&lh); got != seq || !wrote {
 		t.Fatalf("the death road's endLoadHold = (%d, %v), want (%d, true)", got, wrote, seq)
@@ -649,7 +649,7 @@ func TestBridgeLoadHoldLifecycle(t *testing.T) {
 	if _, fresh := lh.sync(7); !fresh {
 		t.Fatal("session 7's take-up was not fresh")
 	}
-	seq = requestLoadStand()
+	seq = requestLoadStand("")
 	lh.begin(seq)
 	suspectSeq := requestBridgeHold("")
 	if suspectSeq == seq {
@@ -668,7 +668,7 @@ func TestBridgeLoadHoldLifecycle(t *testing.T) {
 	if _, fresh := lh.sync(8); !fresh {
 		t.Fatal("session 8's take-up was not fresh")
 	}
-	seq = requestLoadStand()
+	seq = requestLoadStand("")
 	lh.begin(seq)
 	ab, fresh := lh.sync(9)
 	if ab != seq || !fresh {
@@ -709,7 +709,7 @@ func TestBridgeMaxHoldDiscipline(t *testing.T) {
 	}
 	// A load stand's request writes its cap in the
 	// same write that stands the hold.
-	seq := requestLoadStand()
+	seq := requestLoadStand("")
 	c := readBridgeContract(t)
 	if !c.BridgeHold || c.BridgeHoldSeq != seq || c.BridgeMaxHoldMs != bridgeLoadMaxHoldMs {
 		t.Fatalf("the load stand did not carry its cap: %+v", c)
@@ -865,7 +865,7 @@ func TestObserveBridgeEnds(t *testing.T) {
 	if _, fresh := load.sync(5); !fresh {
 		t.Fatal("session 5's take-up was not fresh")
 	}
-	seq := requestLoadStand()
+	seq := requestLoadStand("")
 	load.begin(seq)
 	// Still in force at the bridge: nothing ends.
 	status(`{"state": "holding", "hold_seq": ` + strconv.FormatInt(seq, 10) + `, "why": "first frame submitted", "pid": 99, "updated_unix_ms": 2}`)
@@ -910,7 +910,7 @@ func TestObserveBridgeEnds(t *testing.T) {
 	}
 	// The suspicion hold covering a return, ended by
 	// the room stamp: the tracker resets whole.
-	if ev := suspect.observe(5, true); ev != suspectRequested {
+	if ev := suspect.observe(5, true, ""); ev != suspectRequested {
 		t.Fatalf("the suspicion event = %v, want requested", ev)
 	}
 	seq = suspect.seqStanding()
@@ -1084,5 +1084,197 @@ func TestBridgeRecycleMechanics(t *testing.T) {
 	run.recycleNow("the mechanics leg, again")
 	if processAlive(second) || !run.live || run.pid == second || !processAlive(run.pid) {
 		t.Fatalf("the second recycle misbehaved: %+v", run)
+	}
+}
+
+// Leg (FIX180): the launcher's art field round-trips
+// through the Go writer's shape — marshal carries
+// the key, unmarshal reads it back — and a merged
+// write by the watchdog (the hold request itself)
+// carries the field through untouched: this side
+// reads game_card_art_path, it never originates or
+// clears it.
+func TestGameCardArtFieldRoundTrip(t *testing.T) {
+	c := &Contract{Version: 2, Armed: true, GameCardArtPath: `C:\cards\pharaoh.png`}
+	out, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `"game_card_art_path"`) {
+		t.Fatalf("the written contract lacks game_card_art_path: %s", out)
+	}
+	var back Contract
+	if err := json.Unmarshal(out, &back); err != nil {
+		t.Fatal(err)
+	}
+	if back.GameCardArtPath != c.GameCardArtPath {
+		t.Fatalf("the round-trip lost the art field: %+v", back)
+	}
+	swapBridgeContract(t, `{
+		"version": 2,
+		"armed": true,
+		"session_id": 5,
+		"session_state": "live",
+		"game_card_art_path": "C:/cards/pharaoh.png"
+	}`)
+	writeContractMerged(func(mc *Contract) {
+		mc.GamePID = 4242 // an unrelated watchdog write
+	})
+	got := readBridgeContract(t)
+	if got.GamePID != 4242 {
+		t.Fatalf("the merged write did not land: %+v", got)
+	}
+	if got.GameCardArtPath != "C:/cards/pharaoh.png" {
+		t.Fatalf("the merged write clobbered the launcher's art field: %+v", got)
+	}
+}
+
+// Leg (FIX180): the carry — a hold request copies
+// the contract's game_card_art_path into
+// bridge_card_path, at BOTH ends of the session:
+// the load stand (the entering table) and the exit
+// hold (the leaving table, the same game). The
+// launcher's field itself stands untouched by
+// either request, and the exit request after the
+// stand copies it again — no hold inherits, every
+// request writes deliberately.
+func TestBridgeCardArtCarry(t *testing.T) {
+	swapBridgeContract(t, `{
+		"version": 2,
+		"armed": true,
+		"session_id": 5,
+		"session_state": "loading",
+		"game_card_art_path": "C:/Users/x/AppData/Roaming/Godot/app_userdata/PVLDS/pvlds_bridge_card.png"
+	}`)
+	c := readBridgeContract(t)
+	art := cardPathForHold(c, false)
+	if art != c.GameCardArtPath || art == "" {
+		t.Fatalf("cardPathForHold = %q, want the contract's art field", art)
+	}
+	// The load stand (main.go's take-up sequence).
+	seq := requestLoadStand(art)
+	got := readBridgeContract(t)
+	if !got.BridgeHold || got.BridgeHoldSeq != seq {
+		t.Fatalf("the load stand does not stand: %+v", got)
+	}
+	if got.BridgeCardPath != art {
+		t.Fatalf("the load stand's card path = %q, want the game's art %q", got.BridgeCardPath, art)
+	}
+	if got.GameCardArtPath != art {
+		t.Fatalf("the load stand's request clobbered the launcher's field: %+v", got)
+	}
+	cancelBridgeHold()
+	// The exit hold (the stage's fresh request).
+	seq = requestBridgeHold(cardPathForHold(readBridgeContract(t), false))
+	got = readBridgeContract(t)
+	if !got.BridgeHold || got.BridgeHoldSeq != seq {
+		t.Fatalf("the exit hold does not stand: %+v", got)
+	}
+	if got.BridgeCardPath != art {
+		t.Fatalf("the exit hold's card path = %q, want the game's art %q", got.BridgeCardPath, art)
+	}
+	if got.GameCardArtPath != art {
+		t.Fatalf("the exit request clobbered the launcher's field: %+v", got)
+	}
+}
+
+// Leg (FIX180): empty stays empty — a game with no
+// art (the launcher's field absent or empty) puts
+// an empty bridge_card_path on both requests: the
+// plain dark card, exactly as before this round.
+func TestBridgeCardArtEmptyStaysEmpty(t *testing.T) {
+	swapBridgeContract(t, bridgeSeed)
+	if got := cardPathForHold(readBridgeContract(t), false); got != "" {
+		t.Fatalf("cardPathForHold on an artless contract = %q, want empty", got)
+	}
+	requestLoadStand(cardPathForHold(readBridgeContract(t), false))
+	if got := readBridgeContract(t); got.BridgeCardPath != "" {
+		t.Fatalf("the artless load stand carried a card path: %+v", got)
+	}
+	requestBridgeHold(cardPathForHold(readBridgeContract(t), false))
+	if got := readBridgeContract(t); got.BridgeCardPath != "" {
+		t.Fatalf("the artless exit hold carried a card path: %+v", got)
+	}
+}
+
+// Leg (FIX180): the noart seam — cardPathForHold
+// under the latch answers "" however much art the
+// contract carries, and a request written from that
+// answer stands the hold with an empty card path:
+// the plain dark card, the hold itself untouched.
+// The decision's other faces: no latch -> the art;
+// no contract -> empty.
+func TestBridgeCardArtNoartSeam(t *testing.T) {
+	swapBridgeContract(t, `{
+		"version": 2,
+		"armed": true,
+		"session_id": 5,
+		"session_state": "live",
+		"game_card_art_path": "C:/cards/pharaoh.png"
+	}`)
+	c := readBridgeContract(t)
+	if got := cardPathForHold(c, true); got != "" {
+		t.Fatalf("cardPathForHold under noart = %q, want empty", got)
+	}
+	if got := cardPathForHold(c, false); got != "C:/cards/pharaoh.png" {
+		t.Fatalf("cardPathForHold without the latch = %q, want the art", got)
+	}
+	if got := cardPathForHold(nil, false); got != "" {
+		t.Fatalf("cardPathForHold on no contract = %q, want empty", got)
+	}
+	seq := requestBridgeHold(cardPathForHold(c, true))
+	got := readBridgeContract(t)
+	if !got.BridgeHold || got.BridgeHoldSeq != seq {
+		t.Fatalf("the noart exit hold does not stand: %+v", got)
+	}
+	if got.BridgeCardPath != "" {
+		t.Fatalf("the noart hold carried a card path: %+v", got)
+	}
+	if got.GameCardArtPath != "C:/cards/pharaoh.png" {
+		t.Fatalf("the noart request touched the launcher's field: %+v", got)
+	}
+}
+
+// Leg (FIX180): the suspicion stage's request
+// carries the art like every other hold — the
+// caller hands observe() its cardPathForHold answer
+// and the standing request wears it (this is the
+// hold the exit stage later adopts, so its face is
+// set at this write and no other).
+func TestBridgeSuspicionCarriesCardArt(t *testing.T) {
+	swapBridgeContract(t, bridgeSeed)
+	var suspect bridgeSuspect
+	if ev := suspect.observe(5, true, "C:/cards/pharaoh.png"); ev != suspectRequested {
+		t.Fatalf("observe = %v, want suspectRequested", ev)
+	}
+	got := readBridgeContract(t)
+	if !got.BridgeHold || got.BridgeCardPath != "C:/cards/pharaoh.png" {
+		t.Fatalf("the suspicion hold's card path = %q, want the art: %+v", got.BridgeCardPath, got)
+	}
+}
+
+// Leg (FIX180): the diag noart key parses — it names
+// its own flag, combines with the other modes, and
+// an absent key leaves the default (art carried).
+func TestDiagBridgeNoartParses(t *testing.T) {
+	cases := []struct {
+		body  string
+		noart bool
+	}{
+		{"bridge=noart\n", true},
+		{"bridge=noload\nbridge=noart\n", true},
+		{"bridge=lazy\n", false},
+		{"bridge=noartx\n", false},
+		{"herd=off\n", false},
+	}
+	for _, tc := range cases {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "pvlds_diag.txt"), []byte(tc.body), 0644); err != nil {
+			t.Fatal(err)
+		}
+		st := readDiag(dir)
+		if st.bridgeNoart != tc.noart {
+			t.Fatalf("diag %q: bridgeNoart = %v, want %v (%+v)", tc.body, st.bridgeNoart, tc.noart, st)
+		}
 	}
 }

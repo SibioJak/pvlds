@@ -155,6 +155,24 @@ package main
 // And the holding read gains the bridge's pid, so
 // a recycled-away process's last status can never
 // satisfy a new hold's wait.
+//
+// FIX180 (Chris's call): the card stops being a
+// blank slab — it shows the launched table's art.
+// The launcher owns the art: at perform_launch it
+// writes the prepared face image beside the
+// contract and names it in its own contract field,
+// game_card_art_path (cleared at check-in, like
+// game_table_path). This side never originates
+// that field; on EVERY hold request — the load
+// stand and the exit holds alike, the session's
+// game being the same at both ends — the request
+// copies it into bridge_card_path, this side's own
+// field, through the one decision cardPathForHold:
+// the session's bridge=noart latch (diag.go) reads
+// "" instead, restoring the plain dark card without
+// touching any other bridge behaviour. A game with
+// no art leaves the launcher's field empty, and
+// the copy is empty with it.
 
 import (
 	"encoding/json"
@@ -220,6 +238,23 @@ func bridgeExePath() string {
 // the bridge reads as its default.
 const bridgeLoadMaxHoldMs = 120000
 
+// cardPathForHold is the one card-face decision
+// every hold request shares (FIX180), kept pure
+// for the bench: the face a hold's card wears is
+// the contract's game_card_art_path — the launched
+// game's art, the launcher's field, which this
+// process only reads — unless the session's diag
+// latched bridge=noart, which restores the plain
+// dark card ("") without touching any other
+// bridge behaviour. A game with no art has an
+// empty field, and the answer is empty with it.
+func cardPathForHold(c *Contract, noart bool) string {
+	if noart || c == nil {
+		return ""
+	}
+	return c.GameCardArtPath
+}
+
 // requestBridgeHoldCap is the one hold-request
 // write every road shares (FIX178): one merged
 // write bumping the seq, standing the hold,
@@ -230,10 +265,13 @@ const bridgeLoadMaxHoldMs = 120000
 // from the contract view at hold start, so the cap
 // must ride the same atomic write as the request
 // itself, and no hold may inherit a value an
-// earlier hold left standing. cardPath is the
-// card's face; empty is the plain dark card (the
-// FIX174 round — the face is later polish). Returns
-// the seq the bridge will report against.
+// earlier hold left standing. FIX180: bridge_card_
+// path rides the same discipline — cardPath (the
+// caller's cardPathForHold answer) is written in
+// the same write, so no hold inherits an earlier
+// hold's face either; empty is the plain dark
+// card. Returns the seq the bridge will report
+// against.
 func requestBridgeHoldCap(cardPath string, maxHoldMs int64) (seq int64) {
 	writeContractMerged(func(mc *Contract) {
 		mc.BridgeHoldSeq++
@@ -251,6 +289,8 @@ func requestBridgeHoldCap(cardPath string, maxHoldMs int64) (seq int64) {
 // closer's front stage): the bridge's own default
 // cap, written as 0 in the same write (FIX178 —
 // an exit hold never inherits a load stand's cap).
+// FIX180: cardPath is the caller's cardPathForHold
+// answer — the card shows the leaving table's art.
 func requestBridgeHold(cardPath string) (seq int64) {
 	return requestBridgeHoldCap(cardPath, 0)
 }
@@ -259,9 +299,11 @@ func requestBridgeHold(cardPath string) (seq int64) {
 // LOAD (FIX178): the request goes out on the
 // session's take-up tick, and its cap is
 // bridgeLoadMaxHoldMs — a slow table must not hit
-// the 45 s default mid-load.
-func requestLoadStand() (seq int64) {
-	return requestBridgeHoldCap("", bridgeLoadMaxHoldMs)
+// the 45 s default mid-load. FIX180: cardPath is
+// the caller's cardPathForHold answer — the card
+// shows the entering table's art through the load.
+func requestLoadStand(cardPath string) (seq int64) {
+	return requestBridgeHoldCap(cardPath, bridgeLoadMaxHoldMs)
 }
 
 // cancelBridgeHold clears the hold: the bridge's
@@ -819,12 +861,15 @@ type bridgeSuspect struct {
 // judgement (the caller feeds closer.suspicion, read
 // after the closer's own tick consumed the same
 // facts) and performs the request or the cancel.
-func (s *bridgeSuspect) observe(sessionID int, suspicion bool) bridgeSuspectEvent {
+// FIX180: cardPath is the caller's cardPathForHold
+// answer for this tick's contract — the request
+// carries the leaving table's art like every hold.
+func (s *bridgeSuspect) observe(sessionID int, suspicion bool, cardPath string) bridgeSuspectEvent {
 	if s.sessionID != sessionID {
 		*s = bridgeSuspect{sessionID: sessionID}
 	}
 	if suspicion && !s.standing {
-		s.seq = requestBridgeHold("")
+		s.seq = requestBridgeHold(cardPath)
 		s.standing = true
 		return suspectRequested
 	}
