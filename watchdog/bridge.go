@@ -192,6 +192,50 @@ package main
 //     that prove the bridge's loop turned after its
 //     last hold.
 //
+// FIX182 (the field's verdict on 1.1.66): loads now
+// stay in VR for multiple tries — the FIX181 census
+// works — but the exit shows the art for a few
+// seconds, then DESKTOP, then the room. FIX181's
+// cancel-at-completion dropped the card the moment
+// the exit episode completed; the relaunched room
+// needs a few more seconds to present, and the gap
+// showed the desktop. The cancel point moves to
+// where the evidence is — the room stamp:
+//   - NO road cancels an exit hold at an episode's
+//     completion any more. The hold stays wanted
+//     and tracked across the return, and the stamp
+//     watch (observeExitHoldFinish) finishes it
+//     when this process OBSERVES the contract's
+//     room_focused_unix_ms advance past the hold's
+//     request time — the same stamp the bridge
+//     releases on — then asks the recycle. The
+//     bridge's own release (the stamp, its cap)
+//     and the observer's close-out race it
+//     seq-precisely; either winner is correct.
+//   - THE BOUND: a stamp that never comes cannot
+//     pin the card forever. Past the hold's cap
+//     (the written bridge_max_hold_ms, else the
+//     bridge's 45 s default) plus a plain grace,
+//     the watch cancels anyway and asks the
+//     recycle. The bound shadows the bridge's own
+//     cap, never undercuts it.
+//   - THE INHERITED HOLD: the start census gains
+//     the one case FIX181's hardness would have
+//     killed mid-return. A standing bridge holding
+//     a hold the contract still requests, whose
+//     stamp has NOT passed and whose bound has NOT
+//     expired, is not wedged — it is mid-return,
+//     holding the card for a room that has not
+//     come back yet, and its watchdog died first
+//     (the twin-instance handover). The new
+//     incarnation ADOPTS it as an inherited hold:
+//     it tracks the hold's seq and finishes it by
+//     the same stamp watch, then recycles. A
+//     holding bridge whose stamp HAS passed or
+//     whose bound HAS expired is wedged exactly as
+//     FIX181 ruled — clear + spawn. Idle / failed
+//     adoption is unchanged.
+//
 // FIX180 (Chris's call): the card stops being a
 // blank slab — it shows the launched table's art.
 // The launcher owns the art: at perform_launch it
@@ -273,6 +317,41 @@ func bridgeExePath() string {
 // their requests write the field back to 0, which
 // the bridge reads as its default.
 const bridgeLoadMaxHoldMs = 120000
+
+// bridgeDefaultMaxHoldMs is the bridge's own
+// safety cap when a hold request writes no cap
+// (bridge_max_hold_ms 0 — every exit hold): the
+// bridge lets go 45 s after the hold starts,
+// whatever the contract says. This side never
+// sets the bridge's cap; it only needs the number
+// to judge a hold's age (the FIX182 bound and the
+// start census's inherited-hold test).
+const bridgeDefaultMaxHoldMs = 45000
+
+// bridgeExitHoldGraceMs is the watchdog-side grace
+// past an exit hold's cap in the FIX182 bound (and
+// in the start census's inherited-hold test, which
+// applies the same bound to a previous run's
+// hold): the bridge releases AT its cap and writes
+// its end to the status file, and the observer
+// reads that file every tick — a live bridge's end
+// is visible within a tick or two of the cap, so
+// 15 s (~35 ticks) is far beyond any write/read
+// lag, while a wedged hold still ends about a
+// minute after its request instead of pinning the
+// card and the process. The bound shadows the
+// bridge's cap; it never undercuts it.
+const bridgeExitHoldGraceMs = 15000
+
+// bridgeEffectiveCapMs is the cap a hold actually
+// runs under: the value its request wrote, or the
+// bridge's default when it wrote 0.
+func bridgeEffectiveCapMs(written int64) int64 {
+	if written > 0 {
+		return written
+	}
+	return bridgeDefaultMaxHoldMs
+}
 
 // cardPathForHold is the one card-face decision
 // every hold request shares (FIX180), kept pure
@@ -508,40 +587,59 @@ const bridgeRecycleWaitMs = 1000
 type bridgeStartDecision int
 
 const (
-	bridgeStartSpawn bridgeStartDecision = iota // no live bridge: spawn, as always
-	bridgeStartAdopt                            // a live bridge, awake: it takes this run's holds
-	bridgeStartClear                            // a live bridge, wedged: terminate it, then spawn
+	bridgeStartSpawn   bridgeStartDecision = iota // no live bridge: spawn, as always
+	bridgeStartAdopt                              // a live bridge, awake: it takes this run's holds
+	bridgeStartClear                              // a live bridge, wedged: terminate it, then spawn
+	bridgeStartInherit                            // a live bridge mid-hold for a room still coming back: adopt it AND its hold
 )
 
 // decideBridgeStart is the start census's whole
 // law, kept pure for the bench: given the bridge's
-// status file (nil when unreadable) and the live
-// bridge processes, it answers spawn / adopt /
-// clear, the pid the verdict names, and the reason
-// in plain words (the caller logs it — the decision
-// is field evidence either way). "Ours and awake"
-// is proven from exactly two facts: the status
-// file's pid IS one of the live bridge processes,
-// and its state proves its loop turned after its
-// last hold:
+// status file (nil when unreadable), the live
+// bridge processes, the contract (nil when it
+// cannot be read), and now, it answers spawn /
+// adopt / clear / inherit, the pid the verdict
+// names, and the reason in plain words (the caller
+// logs it — the decision is field evidence either
+// way). "Ours and awake" is proven from exactly
+// two facts: the status file's pid IS one of the
+// live bridge processes, and its state proves its
+// loop turned after its last hold:
 //
 //   - idle / failed: awake, between holds (failed
 //     is the bridge's word for a hold it could not
 //     start; it idles on and retries the runtime at
 //     the next hold) — adopt.
-//   - holding / starting: a hold IN PROGRESS is
-//     wedged by definition (FIX181). The hold
-//     belongs to a dead incarnation's episode; this
-//     run has no tracker for it and can never
-//     release-manage it, and a bridge that could
-//     still let go on its own would already have
-//     written an end. FIX179 adopted this shape
-//     when the contract still requested the hold
-//     and its cap had not run out — sessions
-//     542-546's parked bridge passed exactly that
-//     test, hold after hold. No contract fact and
-//     no clock reading enters the judgement any
-//     more — clear.
+//   - holding / starting: a hold IN PROGRESS. Its
+//     verdict turns on the hold's own facts, read
+//     off the contract (FIX182):
+//     · the contract still requests THIS hold (its
+//     seq is the standing seq), the room stamp has
+//     NOT passed the hold's request time, and the
+//     hold's bound (cap + grace, the stamp watch's
+//     own) has NOT expired: the bridge is
+//     mid-return — the card is up for a room that
+//     has not come back yet, and its watchdog died
+//     in the twin-instance handover. INHERIT: the
+//     process is adopted and the hold with it; the
+//     new run tracks the seq and finishes it at
+//     the room stamp (bridgeInheritedHold).
+//     · the stamp HAS passed: the room came back
+//     and the bridge never let go — parked, exactly
+//     the sessions 542-546 shape — clear.
+//     · the bound HAS expired: the room never came
+//     back and the bridge outlived its own cap
+//     without writing an end — clear.
+//     · the contract no longer requests this hold
+//     (its seq moved on, or no hold stands): the
+//     hold's episode is over on every road that
+//     owns it, and a bridge still showing it is
+//     holding a corpse — clear. (FIX179 adopted
+//     the wanted-and-within-cap shape blindly and
+//     FIX181 cleared every hold in progress; the
+//     stamp is what tells a mid-return bridge from
+//     a parked one, so the stamp is what the law
+//     reads.)
 //   - exited, or a state with no meaning here: a
 //     live process whose word is its own obituary
 //     is on its way out or is not the file's owner
@@ -549,7 +647,7 @@ const (
 //   - no readable status, or a status naming a pid
 //     that is not live: the file describes nothing
 //     the live process can be judged by — clear.
-func decideBridgeStart(st *bridgeStatus, live []int) (bridgeStartDecision, int, string) {
+func decideBridgeStart(st *bridgeStatus, live []int, c *Contract, nowMs int64) (bridgeStartDecision, int, string) {
 	if len(live) == 0 {
 		return bridgeStartSpawn, 0, "no bridge process is running"
 	}
@@ -570,7 +668,16 @@ func decideBridgeStart(st *bridgeStatus, live []int) (bridgeStartDecision, int, 
 	case "idle", "failed":
 		return bridgeStartAdopt, st.PID, "it is awake between holds"
 	case "holding", "starting":
-		return bridgeStartClear, st.PID, "it shows a hold in progress - a new run has no tracker for another run's hold, and a bridge that could let go would have written an end"
+		if c == nil || !c.BridgeHold || c.BridgeHoldSeq != st.HoldSeq || st.HoldSeq == 0 {
+			return bridgeStartClear, st.PID, "it shows a hold in progress the contract no longer requests - the episode is over and the hold is a corpse"
+		}
+		if c.RoomFocusedUnixMs > c.BridgeHoldUnixMs {
+			return bridgeStartClear, st.PID, "it shows a hold whose room stamp has already passed - the room came back and it never let go"
+		}
+		if nowMs > c.BridgeHoldUnixMs+bridgeEffectiveCapMs(c.BridgeMaxHoldMs)+bridgeExitHoldGraceMs {
+			return bridgeStartClear, st.PID, "it shows a hold past its cap and the watchdog's grace - the room never came back and it never let go"
+		}
+		return bridgeStartInherit, st.PID, "it holds an exit hold the room has not answered yet - this run inherits the hold and finishes it at the room stamp"
 	default:
 		return bridgeStartClear, st.PID, "its status state is not one a responsive bridge can be in"
 	}
@@ -601,6 +708,27 @@ func waitBridgeGone(pids []int, boundMs int64) bool {
 	}
 }
 
+// bridgeInheritedHold is the minimal tracking an
+// inherited exit hold needs (FIX182): a hold a
+// previous incarnation requested, still standing
+// in the contract and on the adopted bridge, whose
+// episode this run did not live. The dead run's
+// trackers (the stage, the suspicion stage) are
+// gone with it; what the stamp watch needs is
+// only the hold's seq — its request time and cap
+// ride the contract, re-read every tick, exactly
+// as for a hold this run requested itself. seq 0
+// is no inherited hold.
+type bridgeInheritedHold struct {
+	seq int64
+}
+
+// standing reports whether an inherited hold is
+// being tracked.
+func (h *bridgeInheritedHold) standing() bool {
+	return h.seq != 0
+}
+
 // prepareAtStart is the run start's bridge census
 // (FIX179), replacing the bare spawn the earlier
 // rounds made: a bridge a previous incarnation
@@ -613,34 +741,45 @@ func waitBridgeGone(pids []int, boundMs int64) bool {
 // With no bridge running it is the old spawn,
 // unchanged. bridge=off never reaches here (the
 // run-start diag read stands the whole bridge
-// duty down, census included).
-func (b *bridgeRun) prepareAtStart(warm bool) {
+// duty down, census included). FIX182: an inherit
+// verdict adopts the process AND its standing
+// hold; the hold is returned for the caller's
+// stamp watch to finish (the zero value when no
+// hold was inherited).
+func (b *bridgeRun) prepareAtStart(warm bool) bridgeInheritedHold {
+	var inherited bridgeInheritedHold
 	if b.attempted {
-		return
+		return inherited
 	}
 	b.attempted = true
 	b.warm = warm
 	exe := bridgeExePath()
 	if exe == "" || !pinemhiFileExists(exe) {
 		logf("watchdog: bridge: pvlds_bridge.exe is not beside the watchdog; running without the bridge (the exit order is unchanged)")
-		return
+		return inherited
 	}
 	live := findPIDsByExe(exe)
 	if len(live) == 0 {
 		b.spawnNow()
-		return
+		return inherited
 	}
 	st, ok := readBridgeStatus()
 	var stp *bridgeStatus
 	if ok {
 		stp = &st
 	}
-	decision, pid, why := decideBridgeStart(stp, live)
+	c, _ := readContract()
+	decision, pid, why := decideBridgeStart(stp, live, c, time.Now().UnixMilli())
 	switch decision {
 	case bridgeStartAdopt:
 		b.live = true
 		b.pid = pid
 		logf("watchdog: bridge: the bridge already running (pid %d) is adopted - %s; it takes this run's holds", pid, why)
+	case bridgeStartInherit:
+		b.live = true
+		b.pid = pid
+		inherited = bridgeInheritedHold{seq: stp.HoldSeq}
+		logf("watchdog: bridge: the bridge already running (pid %d) is adopted with its hold - %s (hold seq %d, requested %d ms ago); the stamp watch finishes it", pid, why, stp.HoldSeq, time.Now().UnixMilli()-c.BridgeHoldUnixMs)
 	case bridgeStartClear:
 		logf("watchdog: bridge: the bridge already running (pid %d) is wedged - %s; clearing it before the spawn", pid, why)
 		for _, p := range live {
@@ -648,12 +787,13 @@ func (b *bridgeRun) prepareAtStart(warm bool) {
 		}
 		if !waitBridgeGone(live, bridgeRecycleWaitMs) {
 			logf("watchdog: bridge: the wedged bridge did not exit; running without a bridge this run (the exit order is unchanged)")
-			return
+			return inherited
 		}
 		b.spawnNow()
 	default:
 		b.spawnNow()
 	}
+	return inherited
 }
 
 // bridgeRecycle is the recycle latch (FIX179): a
@@ -762,12 +902,14 @@ const (
 // closes it out — the evaporation road, where the
 // exit itself proved false; (FIX179) the wait's
 // timeout, where the bridge never reported holding
-// at all; (FIX181) the completion of the exit
-// episode itself (endExitHold), where the return is
-// already in motion and the hold's cover is spent.
-// The bridge's own rules (the room stamp, the cap)
-// remain its safety throughout, and the observer
-// closes the ends it can see.
+// at all; (FIX182) the stamp watch, when the room
+// stamp passes the hold's request or the bound
+// expires — never the episode's mere completion
+// (FIX181 cancelled there and the field saw the
+// desktop in the seconds before the room
+// presented). The bridge's own rules (the room
+// stamp, the cap) remain its safety throughout,
+// and the observer closes the ends it can see.
 type bridgeStage struct {
 	sessionID  int
 	seq        int64
@@ -858,16 +1000,19 @@ const (
 //     bridge never restarts a hold it is already
 //     presenting.
 //   - the session dies under a standing hold: the
-//     death completes the exit episode, and the
-//     completion roads end the hold on this side
-//     (FIX181's endExitHold — the return the death
-//     sets in motion is the watchdog's own act
-//     from there: the signal or the relaunch). A
-//     hold whose episode somehow completes on no
-//     road is left behind for the next session's
-//     observe to reset, with the bridge's own rules
-//     (the returning room's stamp, the cap, the
-//     disarm) as its end.
+//     death completes the exit EPISODE, but the
+//     hold is not ended there (FIX182 — FIX181's
+//     cancel-at-completion dropped the card before
+//     the returning room presented). The hold
+//     stands across the return and ends at the
+//     stamp watch (the room stamp passing its
+//     request, or the bound), at the bridge's own
+//     release (the stamp, the cap — the observer
+//     closes those ends out), or, if this process
+//     dies first, as the next run's inherited hold.
+//     A hold whose session is replaced is left
+//     behind for the next session's observe to
+//     reset, with those same ends ahead of it.
 type bridgeSuspect struct {
 	sessionID int
 	seq       int64
@@ -1004,48 +1149,104 @@ func endLoadHold(l *bridgeLoadHold) (int64, bool) {
 	return seq, cancelHoldSeq(seq)
 }
 
-// endExitHold is the FIX181 watchdog-side end of a
-// standing EXIT hold at the completion of an exit
-// episode (main.go carries the census of roads that
-// reach it: the return signalled, the relaunch road
-// taken, the closer's give-up judgement). The exit
-// hold is owned by one of two trackers — the front
-// stage (a hold it requested or adopted at the
-// closer's fire) or the suspicion stage (a hold
-// still standing between the suspicion and the
-// fire) — and the end is written against whichever
-// owns it: the tracker forgets the hold, and the
-// contract's clear is seq-precise (cancelHoldSeq —
-// a hold a later request superseded is not this
-// episode's to kill, and its tracker already
-// belongs to the newer episode). Before FIX181 the
-// only ends an exit hold had on this side were the
-// evaporation and timeout roads; the completed
-// episode relied on the bridge seeing the room
-// stamp and the observer closing the end out —
-// sessions 542-546 showed the bridge parked at the
-// return writing nothing, the tracker standing
-// forever, and no recycle ever asked. The bridge's
-// own release roads (the stamp, its cap) remain
-// its safety, and the observer still closes the
-// ends it can see; this is the watchdog finishing
-// its own episode. Returns the ended hold's seq
-// (0 = no exit hold stood).
-func endExitHold(stage *bridgeStage, suspect *bridgeSuspect) int64 {
-	if stage.standing {
-		seq := stage.seq
-		cancelHoldSeq(seq)
-		stage.standing = false
-		return seq
+// exitHoldFinishDue is the stamp watch's whole law
+// for one standing EXIT hold, kept pure for the
+// bench: given the hold's seq, this tick's contract
+// and now, it answers whether the watchdog finishes
+// the hold now, and why. The hold's facts ride the
+// contract — its request time is BridgeHoldUnixMs
+// (the very value the bridge compares the room
+// stamp against) and its cap is BridgeMaxHoldMs
+// under bridgeEffectiveCapMs — so a hold this run
+// inherited is judged from exactly the same facts
+// as one it requested itself. The two due roads:
+//
+//   - THE STAMP: the contract's room stamp is newer
+//     than the hold's request — the room is
+//     actually back (the same comparison the
+//     bridge's own release rule makes).
+//   - THE BOUND: the stamp has not passed within
+//     the hold's cap plus the grace — a room that
+//     never comes back cannot pin the card or the
+//     bridge forever.
+//
+// A seq the contract's standing hold has moved
+// past is not this watch's to finish: a later
+// request superseded it, its own roads own its
+// story, and clearing here would kill the NEW
+// hold.
+func exitHoldFinishDue(seq int64, c *Contract, nowMs int64) (bool, string) {
+	if seq == 0 || c == nil || !c.BridgeHold || c.BridgeHoldSeq != seq {
+		return false, ""
+	}
+	if c.RoomFocusedUnixMs > c.BridgeHoldUnixMs {
+		return true, "the room stamp passed - the room is back"
+	}
+	if nowMs > c.BridgeHoldUnixMs+bridgeEffectiveCapMs(c.BridgeMaxHoldMs)+bridgeExitHoldGraceMs {
+		return true, "the bound - the room stamp never passed within the hold's cap and grace"
+	}
+	return false, ""
+}
+
+// observeExitHoldFinish is the FIX182 stamp watch:
+// once per tick it judges every standing EXIT hold
+// this run tracks — the front stage's, the
+// suspicion stage's, and an inherited hold adopted
+// at the start census — against the room stamp and
+// the bound (exitHoldFinishDue), and finishes the
+// ones that are due: the tracker forgets the hold
+// and the contract's clear is seq-precise. This is
+// the ONLY watchdog-side end an exit hold gets
+// after its episode completes (FIX181's
+// cancel-at-completion is removed — it dropped the
+// card seconds before the relaunched room
+// presented, and the field saw the desktop in the
+// gap); the bridge's own release roads (the stamp,
+// its cap) and the observer's close-out of
+// bridge-written ends race it, and either winner
+// is correct. A seq the stage is currently WAITING
+// on is skipped, like the observer: the stage's
+// poll and its 1.5 s deadline own that window.
+// An inherited hold whose seq the contract no
+// longer requests was superseded by a hold this
+// run asked for — the watch simply ends (there is
+// nothing of the old hold left to cancel; the
+// bridge's own seq law already ended it), and the
+// caller hears of it so the tracker does not stand
+// forever. Returns what finished, in tracker
+// order, for the caller's log lines and recycle
+// asks.
+func observeExitHoldFinish(c *Contract, stage *bridgeStage, suspect *bridgeSuspect, inherited *bridgeInheritedHold, nowMs int64) []bridgeHoldEnd {
+	var ends []bridgeHoldEnd
+	if stage.standing && !stage.waiting {
+		if due, why := exitHoldFinishDue(stage.seq, c, nowMs); due {
+			seq := stage.seq
+			cancelHoldSeq(seq)
+			stage.standing = false
+			ends = append(ends, bridgeHoldEnd{seq: seq, kind: "exit hold", why: why})
+		}
 	}
 	if suspect.standing {
-		seq := suspect.seq
-		cancelHoldSeq(seq)
-		suspect.standing = false
-		suspect.seq = 0
-		return seq
+		if due, why := exitHoldFinishDue(suspect.seq, c, nowMs); due {
+			seq := suspect.seq
+			cancelHoldSeq(seq)
+			suspect.standing = false
+			suspect.seq = 0
+			ends = append(ends, bridgeHoldEnd{seq: seq, kind: "suspicion hold", why: why})
+		}
 	}
-	return 0
+	if inherited.standing() {
+		seq := inherited.seq
+		if c == nil || !c.BridgeHold || c.BridgeHoldSeq != seq {
+			inherited.seq = 0
+			ends = append(ends, bridgeHoldEnd{seq: seq, kind: "inherited hold", why: "the contract no longer requests it - a newer hold superseded it; the watch ends"})
+		} else if due, why := exitHoldFinishDue(seq, c, nowMs); due {
+			cancelHoldSeq(seq)
+			inherited.seq = 0
+			ends = append(ends, bridgeHoldEnd{seq: seq, kind: "inherited hold", why: why})
+		}
+	}
+	return ends
 }
 
 // bridgeStatusEndsHold is the observer's whole
