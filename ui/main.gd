@@ -34953,10 +34953,15 @@ func _run_core_test() -> void:
 	if OS.has_environment("PVLDS_WATCHDOG_PATH") and OS.get_environment("PVLDS_WATCHDOG_PATH") != "":
 		# The planted pid is THIS process: alive, and
 		# its image is the test binary — provably not
-		# the watchdog. A benign contract stands so
-		# the watchdog that takes the watch has
-		# nothing to act on.
+		# the watchdog. The contract that stands for
+		# the spawn must keep the taken watch on duty:
+		# armed, with a live launcher named (an
+		# unarmed contract stands a watchdog down by
+		# design, and an unnamed launcher reads dead).
 		var fix184_benign: WatchdogContract = WatchdogContract.new()
+		fix184_benign.armed = true
+		fix184_benign.launcher_pid = OS.get_process_id()
+		fix184_benign.last_checkin_unix = int(Time.get_unix_time_from_system())
 		_expect(fix184_benign.save_to_disk(),
 			"fix184: the benign contract saves", failures)
 		var fix184_svc: LaunchService = LaunchService.new()
