@@ -34786,8 +34786,9 @@ func _run_core_test() -> void:
 	# written PNG for a game with art and "" for a game
 	# without; the written file exists beside the contract
 	# and decodes at the bridge copy's size (FIX181: 2x
-	# the wall face's, native-capped), whatever shape or
-	# format the game's face arrived in.
+	# the wall face's; FIX183: always exactly that size,
+	# a smaller source Lanczos-upscaled in the prep),
+	# whatever shape or format the game's face arrived in.
 	contract.game_card_art_path = "C:/cards/pharaoh.png"
 	_expect(contract.save_to_disk(), "fix180: contract carrying the art feed saves", failures)
 	var contract8: WatchdogContract = WatchdogContract.load_from_disk()
@@ -34816,16 +34817,43 @@ func _run_core_test() -> void:
 	_expect(FileAccess.file_exists(fix180_card),
 		"fix180: the bridge card file exists beside the contract", failures)
 	var fix180_img: Image = Image.new()
-	# FIX181: the written card is prepared at the bridge
-	# copy's own size (2x the wall face's, 992x1728),
-	# native-capped - this 300x200 source cover-crops to
-	# 115x200 at the face aspect, and the cap keeps it
-	# there instead of upscaling it to the target.
-	_expect(fix180_img.load(fix180_card) == OK and fix180_img.get_size() == Vector2i(115, 200),
-		"fix181: the written card image decodes at the source's capped native size (115x200, cover-cropped from landscape, never upscaled)", failures)
-	# FIX181: a source that supports the full bridge
-	# size gets it exactly - 1200x2400 cover-crops to
-	# 1200x2090 at the face aspect, both dimensions
+	# FIX183: the written card is prepared at the bridge
+	# copy's own size (2x the wall face's, 992x1728) -
+	# ALWAYS exactly that size when art exists. This
+	# 300x200 landscape source cover-crops to the face
+	# aspect and is Lanczos-upscaled to the full target
+	# in the prep (FIX181's native cap kept it at
+	# 115x200 and left the stretch to the GPU).
+	_expect(fix180_img.load(fix180_card) == OK and fix180_img.get_size() == RoomView.CARD_FACE_PX * 2,
+		"fix183: the written card image decodes at the full bridge size (992x1728) even for a small landscape source", failures)
+	# FIX183: the field's actual small sources - the
+	# author shots are 562x1000-class at best, 340x626
+	# at worst. Both land at exactly 992x1728.
+	var fix183_s1: Image = Image.create(562, 1000, false, Image.FORMAT_RGBA8)
+	fix183_s1.fill(Color(0.4, 0.7, 0.3, 1.0))
+	var fix183_s1_path: String = "user://core_test_fix180/face_562.png"
+	_expect(fix183_s1.save_png(fix183_s1_path) == OK, "fix183: the 562x1000 face fixture saves", failures)
+	var fix183_g1: GameEntry = GameEntry.new()
+	fix183_g1.art_path = fix183_s1_path
+	_expect(LaunchService.bridge_card_art_for(fix183_g1) == LaunchService.bridge_card_path_absolute(),
+		"fix183: a 562x1000-faced game names the bridge card file", failures)
+	var fix183_i1: Image = Image.new()
+	_expect(fix183_i1.load(LaunchService.bridge_card_path_absolute()) == OK and fix183_i1.get_size() == RoomView.CARD_FACE_PX * 2,
+		"fix183: a 562x1000 source lands at exactly 992x1728 in the written PNG", failures)
+	var fix183_s2: Image = Image.create(340, 626, false, Image.FORMAT_RGBA8)
+	fix183_s2.fill(Color(0.7, 0.4, 0.6, 1.0))
+	var fix183_s2_path: String = "user://core_test_fix180/face_340.png"
+	_expect(fix183_s2.save_png(fix183_s2_path) == OK, "fix183: the 340x626 face fixture saves", failures)
+	var fix183_g2: GameEntry = GameEntry.new()
+	fix183_g2.art_path = fix183_s2_path
+	_expect(LaunchService.bridge_card_art_for(fix183_g2) == LaunchService.bridge_card_path_absolute(),
+		"fix183: a 340x626-faced game names the bridge card file", failures)
+	var fix183_i2: Image = Image.new()
+	_expect(fix183_i2.load(LaunchService.bridge_card_path_absolute()) == OK and fix183_i2.get_size() == RoomView.CARD_FACE_PX * 2,
+		"fix183: a 340x626 source lands at exactly 992x1728 in the written PNG", failures)
+	# FIX181/FIX183: a source past the full bridge size
+	# downscales to it exactly - 1200x2400 cover-crops
+	# to 1200x2090 at the face aspect, both dimensions
 	# past the target, so the written card is the
 	# full 992x1728.
 	var fix181_big: Image = Image.create(1200, 2400, false, Image.FORMAT_RGBA8)

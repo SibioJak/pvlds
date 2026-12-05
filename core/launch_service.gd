@@ -340,10 +340,20 @@ static func bridge_card_path_absolute() -> String:
 ## - because the bridge card stands ~1.9x the wall card
 ## in each dimension at half the distance, and the
 ## wall's 496x864 read low-res on it (Chris, field).
-## The preparation's native cap rides along: a source
-## smaller than the target is never upscaled past its
-## own resolution. The wall faces are untouched - they
-## keep CARD_FACE_PX and the uncapped preparation.
+## The wall faces are untouched - they keep CARD_FACE_PX
+## and the same preparation.
+##
+## FIX183: the native cap FIX181 rode along is GONE.
+## The author shots are small (Earthshaker's best is
+## 562x1000, others 340x626), so the capped prep handed
+## the bridge a small picture and the GPU stretched it
+## over the 1.2x2.09 m card - still low-res in the
+## field. The preparation is now the standing one:
+## prepare_face_image cover-crops and Lanczos-resizes
+## to exactly 992x1728, upscaling a smaller source in
+## the prep instead of leaving the stretch to the GPU.
+## When art exists, the written PNG is always exactly
+## 992x1728.
 ##
 ## Every failure answers "" (the plain dark card):
 ## art is a dressing on the launch, never a reason for
@@ -360,7 +370,7 @@ static func bridge_card_art_for(game: GameEntry) -> String:
 	var img: Image = Image.new()
 	if img.load(face) != OK or img.is_empty():
 		return ""
-	var prepared: Image = TextureFactory.prepare_face_image(img, RoomView.CARD_FACE_PX * BRIDGE_CARD_FACE_SCALE, true)
+	var prepared: Image = TextureFactory.prepare_face_image(img, RoomView.CARD_FACE_PX * BRIDGE_CARD_FACE_SCALE)
 	if prepared == null or prepared.is_empty():
 		return ""
 	if prepared.save_png("user://".path_join(BRIDGE_CARD_FILE_NAME)) != OK:
