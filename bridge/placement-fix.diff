@@ -1,0 +1,217 @@
+--- a/src/pvlds_bridge.cpp
++++ b/src/pvlds_bridge.cpp
+@@ -58,6 +58,9 @@
+ #include <string>
+ #include <vector>
+ 
++// Build tag: logged at start so a field log names the binary that wrote it.
++static const char* kBuildTag = "pvlds_bridge placement-fix 2026-12-04 (built " __DATE__ " " __TIME__ ")";
++
+ // ---------------------------------------------------------------- utils --
+ 
+ static std::wstring g_dir;      // contract folder
+@@ -309,6 +312,7 @@
+ XR_FN(xrBeginFrame)
+ XR_FN(xrEndFrame)
+ XR_FN(xrCreateReferenceSpace)
++XR_FN(xrEnumerateReferenceSpaces)
+ XR_FN(xrDestroySpace)
+ XR_FN(xrLocateSpace)
+ XR_FN(xrEnumerateSwapchainFormats)
+@@ -355,6 +359,7 @@
+     XR_LOAD(inst, xrBeginFrame)
+     XR_LOAD(inst, xrEndFrame)
+     XR_LOAD(inst, xrCreateReferenceSpace)
++    XR_LOAD(inst, xrEnumerateReferenceSpaces)
+     XR_LOAD(inst, xrDestroySpace)
+     XR_LOAD(inst, xrLocateSpace)
+     XR_LOAD(inst, xrEnumerateSwapchainFormats)
+@@ -482,6 +487,21 @@
+     pxrCreateReferenceSpace(session, &rs, &local);
+     rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+     pxrCreateReferenceSpace(session, &rs, &view);
++    // STAGE is floor-level by definition, so head height is measured
++    // there when the runtime offers it. LOCAL's origin height is the
++    // runtime's choice (head at startup, or a calibrated zero), so a
++    // 0.5-2.2 m check against LOCAL is only a fallback.
++    XrSpace stage = XR_NULL_HANDLE;
++    {
++        uint32_t ns = 0;
++        pxrEnumerateReferenceSpaces(session, 0, &ns, nullptr);
++        std::vector<XrReferenceSpaceType> spaces(ns);
++        pxrEnumerateReferenceSpaces(session, ns, &ns, spaces.data());
++        if (std::find(spaces.begin(), spaces.end(), XR_REFERENCE_SPACE_TYPE_STAGE) != spaces.end()) {
++            rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
++            if (XR_FAILED(pxrCreateReferenceSpace(session, &rs, &stage))) stage = XR_NULL_HANDLE;
++        }
++    }
+ 
+     // Swapchain sized to the card; sRGB if the runtime offers it.
+     uint32_t nf = 0;
+@@ -533,11 +553,31 @@
+     // Card size: 1.2 m wide at 1.8 m, aspect from the image.
+     const float cardW = 1.2f;
+     const float cardH = cardW * (float)card.h / (float)card.w;
++    // Placement: no card is submitted until it is placed (black frames
++    // until then). Placed from a settled head pose: PLACE_STABLE_FRAMES
++    // consecutive valid locates, each within PLACE_STILL_M of the last,
++    // at a plausible head height. After PLACE_DEADLINE_MS the most recent
++    // valid pose is used as-is.
++    const int PLACE_STABLE_FRAMES = 5;
++    const float PLACE_STILL_M = 0.02f;
++    const float PLACE_MIN_H = 0.5f, PLACE_MAX_H = 2.2f;
++    const int64_t PLACE_DEADLINE_MS = 1000;
+     XrPosef cardPose{{0, 0, 0, 1}, {0, 0, -1.8f}};
+     bool placed = false;
++    int stableFrames = 0;
++    bool haveLast = false;
++    XrVector3f lastPos{0, 0, 0};
++    bool haveValid = false;
++    XrPosef latestValid{{0, 0, 0, 1}, {0, 0, 0}};
++    XrSpaceLocationFlags latestFlags = 0;
++    float latestHeight = 0.0f;
++    int64_t runStartMs = 0;
++    bool deadlineLogged = false;
++    int framesWaited = 0, validFrames = 0;
++    const char* heightRef = stage != XR_NULL_HANDLE ? "STAGE" : "LOCAL (no STAGE space offered)";
+ 
+     writeStatus("starting", holdSeq, "session created");
+-    logf("hold %lld: session created", (long long)holdSeq);
++    logf("hold %lld: session created; placement height measured in %s", (long long)holdSeq, heightRef);
+ 
+     bool running = false, requestedExit = false, firstFrame = true;
+     HoldEnd end = HoldEnd::Failed;
+@@ -556,6 +596,7 @@
+                         XrSessionBeginInfo bi{XR_TYPE_SESSION_BEGIN_INFO};
+                         bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+                         running = XR_SUCCEEDED(pxrBeginSession(session, &bi));
++                        if (running && runStartMs == 0) runStartMs = nowMs();
+                         break;
+                     }
+                     case XR_SESSION_STATE_STOPPING:
+@@ -610,14 +651,11 @@
+         if (XR_FAILED(pxrWaitFrame(session, nullptr, &fs))) { Sleep(5); continue; }
+         pxrBeginFrame(session, nullptr);
+ 
+-        if (!placed && fs.shouldRender) {
++        if (!placed) {
+             // Place the card once, 1.8 m ahead along the head's yaw at
+             // eye height - world-locked after that.
+-            XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+-            if (XR_SUCCEEDED(pxrLocateSpace(view, local, fs.predictedDisplayTime, &loc)) &&
+-                (loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) &&
+-                (loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) {
+-                const XrQuaternionf q = loc.pose.orientation;
++            auto placeFrom = [&](const XrPosef& head, const char* road) {
++                const XrQuaternionf q = head.orientation;
+                 // forward = rotate(0,0,-1); flatten to yaw
+                 float fx = -2.0f * (q.x * q.z + q.w * q.y);
+                 float fz = -(1.0f - 2.0f * (q.x * q.x + q.y * q.y));
+@@ -625,16 +663,67 @@
+                 if (len > 1e-4f) { fx /= len; fz /= len; } else { fx = 0; fz = -1; }
+                 float yaw = std::atan2(-fx, -fz);
+                 cardPose.orientation = {0.0f, std::sin(yaw * 0.5f), 0.0f, std::cos(yaw * 0.5f)};
+-                cardPose.position = {loc.pose.position.x + fx * 1.8f, loc.pose.position.y,
+-                                     loc.pose.position.z + fz * 1.8f};
++                cardPose.position = {head.position.x + fx * 1.8f, head.position.y,
++                                     head.position.z + fz * 1.8f};
+                 placed = true;
++                logf("hold %lld: card placed by %s after %d frames (%d valid), %lld ms after begin; "
++                     "head LOCAL (%.3f, %.3f, %.3f) yaw %.1f deg, flags 0x%llx, head height %.3f m in %s; "
++                     "card LOCAL (%.3f, %.3f, %.3f)",
++                     (long long)holdSeq, road, framesWaited, validFrames,
++                     (long long)(runStartMs ? nowMs() - runStartMs : 0),
++                     head.position.x, head.position.y, head.position.z, yaw * 57.29578f,
++                     (unsigned long long)latestFlags, latestHeight, heightRef,
++                     cardPose.position.x, cardPose.position.y, cardPose.position.z);
++            };
++
++            framesWaited++;
++            XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
++            bool valid = XR_SUCCEEDED(pxrLocateSpace(view, local, fs.predictedDisplayTime, &loc)) &&
++                         (loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) &&
++                         (loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT);
++            if (valid) {
++                validFrames++;
++                haveValid = true;
++                latestValid = loc.pose;
++                latestFlags = loc.locationFlags;
++                // Head height above the floor (STAGE) or above LOCAL's origin.
++                float h = loc.pose.position.y;
++                if (stage != XR_NULL_HANDLE) {
++                    XrSpaceLocation sl{XR_TYPE_SPACE_LOCATION};
++                    if (XR_SUCCEEDED(pxrLocateSpace(view, stage, fs.predictedDisplayTime, &sl)) &&
++                        (sl.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT))
++                        h = sl.pose.position.y;
++                }
++                latestHeight = h;
++                bool plausible = h >= PLACE_MIN_H && h <= PLACE_MAX_H;
++                const XrVector3f p = loc.pose.position;
++                float dx = p.x - lastPos.x, dy = p.y - lastPos.y, dz = p.z - lastPos.z;
++                bool still = haveLast && std::sqrt(dx * dx + dy * dy + dz * dz) < PLACE_STILL_M;
++                stableFrames = plausible ? (still ? stableFrames + 1 : 1) : 0;
++                lastPos = p;
++                haveLast = true;
++                if (stableFrames >= PLACE_STABLE_FRAMES) placeFrom(loc.pose, "settled pose");
++            } else {
++                stableFrames = 0;
++                haveLast = false;
++            }
++            if (!placed && runStartMs && nowMs() - runStartMs >= PLACE_DEADLINE_MS) {
++                if (haveValid) {
++                    placeFrom(latestValid, deadlineLogged ? "first valid pose after the deadline"
++                                                          : "deadline (latest valid pose, unsettled)");
++                } else if (!deadlineLogged) {
++                    logf("hold %lld: no valid head pose %lld ms after begin (%d frames) - "
++                         "black frames until one arrives",
++                         (long long)holdSeq, (long long)(nowMs() - runStartMs), framesWaited);
++                }
++                deadlineLogged = true;
+             }
+         }
+ 
+         XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
+         const XrCompositionLayerBaseHeader* layers[1];
+         uint32_t layerCount = 0;
+-        if (fs.shouldRender && swapchain != XR_NULL_HANDLE && cardTex) {
++        if (placed && fs.shouldRender && swapchain != XR_NULL_HANDLE && cardTex) {
+             uint32_t idx = 0;
+             XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+             XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+@@ -662,17 +751,24 @@
+         fe.layers = layers;
+         pxrEndFrame(session, &fe);
+ 
+-        if (firstFrame && layerCount) {
++        if (firstFrame) {
++            // "holding" keeps its old timing: the headset is covered from
++            // the first submitted frame, black until the card is placed.
+             firstFrame = false;
+             writeStatus("holding", holdSeq, "first frame submitted");
+-            logf("hold %lld: first frame submitted (%lld ms after the request)", (long long)holdSeq,
+-                 (long long)(nowMs() - holdMs));
++            logf("hold %lld: first frame submitted (%lld ms after the request, %s)", (long long)holdSeq,
++                 (long long)(nowMs() - holdMs), layerCount ? "card" : "black, card not yet placed");
+         }
+     }
+ 
+ done:
++    if (!placed)
++        logf("hold %lld: ended with the card never placed - %d frames, %d with a valid head pose%s",
++             (long long)holdSeq, framesWaited, validFrames,
++             validFrames ? "" : " (the runtime never returned a valid pose)");
+     if (cardTex) cardTex->Release();
+     if (swapchain != XR_NULL_HANDLE) pxrDestroySwapchain(swapchain);
++    if (stage != XR_NULL_HANDLE) pxrDestroySpace(stage);
+     if (view != XR_NULL_HANDLE) pxrDestroySpace(view);
+     if (local != XR_NULL_HANDLE) pxrDestroySpace(local);
+     pxrDestroySession(session);
+@@ -709,7 +805,7 @@
+     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+     HANDLE watchdog = watchdogPid ? OpenProcess(SYNCHRONIZE, FALSE, watchdogPid) : nullptr;
+ 
+-    logf("start (pid %lu, %s)", GetCurrentProcessId(), warm ? "warm" : "lazy");
++    logf("start (pid %lu, %s) - %s", GetCurrentProcessId(), warm ? "warm" : "lazy", kBuildTag);
+     writeStatus("idle", 0, "started");
+ 
+     Xr xr;
