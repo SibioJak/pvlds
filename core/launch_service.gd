@@ -300,6 +300,13 @@ func checkin(config: PvldsConfig) -> WatchdogContract:
 ## spelling of the same file.
 const BRIDGE_CARD_FILE_NAME: String = "pvlds_bridge_card.png"
 
+## FIX181: the bridge card's preparation scale, against
+## the wall face's own size (RoomView.CARD_FACE_PX,
+## 496x864): the bridge copy is prepared at 2x in each
+## dimension (992x1728), the card being ~1.9x the wall
+## card's size at half the viewing distance.
+const BRIDGE_CARD_FACE_SCALE: int = 2
+
 
 static func bridge_card_path_absolute() -> String:
 	return WatchdogContract.contract_dir_absolute().path_join(BRIDGE_CARD_FILE_NAME)
@@ -310,12 +317,12 @@ static func bridge_card_path_absolute() -> String:
 ## or "" when the game has no art to show.
 ##
 ## Why a write-out (the brief's road (c)): the prepared
-## face - TextureFactory.prepare_face_image's 496x864
-## cover-crop - exists only in memory (the room's pump
-## holds it for its texture upload; no file anywhere
-## keeps it), and the cached files that DO exist are
-## the wrong shape for a contract the bridge reads:
-## the author-shot cache serves only shot-faced games,
+## face - TextureFactory.prepare_face_image's cover-crop
+## - exists only in memory (the room's pump holds it
+## for its texture upload; no file anywhere keeps it),
+## and the cached files that DO exist are the wrong
+## shape for a contract the bridge reads: the
+## author-shot cache serves only shot-faced games,
 ## and a side image can be WebP (outside the bridge's
 ## PNG/JPG/BMP decode set), multi-megapixel, or
 ## landscape. So the face is resolved through the ONE
@@ -323,10 +330,20 @@ static func bridge_card_path_absolute() -> String:
 ## (the author shot first, then the standing chain,
 ## with the pair backglass's ON-half mapping) - loaded,
 ## run through the ONE preparation the wall faces get
-## (prepare_face_image at the card's own pixel size),
-## and saved as a PNG beside the contract. The bridge
-## card then wears exactly the portrait the wall card
-## wears, in a format it always decodes.
+## (prepare_face_image), and saved as a PNG beside the
+## contract. The bridge card then wears exactly the
+## portrait the wall card wears, in a format it always
+## decodes.
+##
+## FIX181: the bridge copy is prepared at its OWN size
+## - BRIDGE_CARD_FACE_SCALE x the wall face's (992x1728)
+## - because the bridge card stands ~1.9x the wall card
+## in each dimension at half the distance, and the
+## wall's 496x864 read low-res on it (Chris, field).
+## The preparation's native cap rides along: a source
+## smaller than the target is never upscaled past its
+## own resolution. The wall faces are untouched - they
+## keep CARD_FACE_PX and the uncapped preparation.
 ##
 ## Every failure answers "" (the plain dark card):
 ## art is a dressing on the launch, never a reason for
@@ -343,7 +360,7 @@ static func bridge_card_art_for(game: GameEntry) -> String:
 	var img: Image = Image.new()
 	if img.load(face) != OK or img.is_empty():
 		return ""
-	var prepared: Image = TextureFactory.prepare_face_image(img, RoomView.CARD_FACE_PX)
+	var prepared: Image = TextureFactory.prepare_face_image(img, RoomView.CARD_FACE_PX * BRIDGE_CARD_FACE_SCALE, true)
 	if prepared == null or prepared.is_empty():
 		return ""
 	if prepared.save_png("user://".path_join(BRIDGE_CARD_FILE_NAME)) != OK:

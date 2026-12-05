@@ -968,17 +968,19 @@ func TestBridgeRecycleGateAndLatch(t *testing.T) {
 	}
 }
 
-// Leg (FIX179): the start census's law — spawn with
-// no bridge running; adopt an awake bridge (idle,
-// failed, or mid-hold on a wanted hold within its
-// cap); clear a wedged one (unreadable status, a
-// status naming a dead pid, a hold nobody requests,
-// a hold past its cap + grace, an exited word).
+// Leg (FIX179, hardened by FIX181): the start
+// census's law — spawn with no bridge running;
+// adopt an awake bridge (idle or failed: the states
+// that prove its loop turned after its last hold);
+// clear a wedged one (unreadable status, a status
+// naming a dead pid, an exited word — and, since
+// FIX181, ANY hold in progress: holding or starting,
+// wanted or not, fresh or stale. Sessions 542-546's
+// parked bridge passed FIX179's wanted-and-within-
+// cap adoption hold after hold; the new law takes
+// no contract fact and no clock reading at all).
 func TestDecideBridgeStart(t *testing.T) {
 	now := int64(1796500000000)
-	contractWith := func(hold bool, seq, capMs int64) *Contract {
-		return &Contract{Armed: true, BridgeHold: hold, BridgeHoldSeq: seq, BridgeMaxHoldMs: capMs}
-	}
 	st := func(state string, pid int, seq, updated int64) *bridgeStatus {
 		return &bridgeStatus{State: state, PID: pid, HoldSeq: seq, UpdatedUnixMs: updated}
 	}
@@ -986,26 +988,21 @@ func TestDecideBridgeStart(t *testing.T) {
 		name string
 		st   *bridgeStatus
 		live []int
-		c    *Contract
 		want bridgeStartDecision
 	}{
-		{"no bridge running", nil, nil, contractWith(false, 0, 0), bridgeStartSpawn},
-		{"unreadable status", nil, []int{99}, contractWith(false, 0, 0), bridgeStartClear},
-		{"status names a dead pid", st("idle", 55, 0, now), []int{99}, contractWith(false, 0, 0), bridgeStartClear},
-		{"idle and awake", st("idle", 99, 0, now - 3600000), []int{99}, contractWith(false, 0, 0), bridgeStartAdopt},
-		{"failed and awake", st("failed", 99, 4, now - 5000), []int{99}, contractWith(false, 0, 0), bridgeStartAdopt},
-		{"exited word, live process", st("exited", 99, 4, now), []int{99}, contractWith(false, 0, 0), bridgeStartClear},
-		{"mid-hold on a wanted hold", st("holding", 99, 3, now - 1000), []int{99}, contractWith(true, 3, 0), bridgeStartAdopt},
-		{"starting a wanted hold", st("starting", 99, 3, now - 1000), []int{99}, contractWith(true, 3, 0), bridgeStartAdopt},
-		{"a hold nobody requests", st("holding", 99, 3, now - 1000), []int{99}, contractWith(false, 0, 0), bridgeStartClear},
-		{"a hold the seq moved past", st("holding", 99, 3, now - 1000), []int{99}, contractWith(true, 4, 0), bridgeStartClear},
-		{"past the default cap + grace", st("holding", 99, 3, now - (bridgeDefaultMaxHoldMs + bridgeWedgedGraceMs + 1)), []int{99}, contractWith(true, 3, 0), bridgeStartClear},
-		{"within the written cap + grace", st("holding", 99, 3, now - (bridgeLoadMaxHoldMs + bridgeWedgedGraceMs - 1000)), []int{99}, contractWith(true, 3, bridgeLoadMaxHoldMs), bridgeStartAdopt},
-		{"past the written cap + grace", st("holding", 99, 3, now - (bridgeLoadMaxHoldMs + bridgeWedgedGraceMs + 1)), []int{99}, contractWith(true, 3, bridgeLoadMaxHoldMs), bridgeStartClear},
-		{"no contract to judge by", st("holding", 99, 3, now - 1000), []int{99}, nil, bridgeStartClear},
+		{"no bridge running", nil, nil, bridgeStartSpawn},
+		{"unreadable status", nil, []int{99}, bridgeStartClear},
+		{"status names a dead pid", st("idle", 55, 0, now), []int{99}, bridgeStartClear},
+		{"idle and awake", st("idle", 99, 0, now - 3600000), []int{99}, bridgeStartAdopt},
+		{"failed and awake", st("failed", 99, 4, now - 5000), []int{99}, bridgeStartAdopt},
+		{"exited word, live process", st("exited", 99, 4, now), []int{99}, bridgeStartClear},
+		{"mid-hold, a second old", st("holding", 99, 3, now - 1000), []int{99}, bridgeStartClear},
+		{"mid-hold, an hour old", st("holding", 99, 3, now - 3600000), []int{99}, bridgeStartClear},
+		{"starting a hold", st("starting", 99, 3, now - 1000), []int{99}, bridgeStartClear},
+		{"starting, an hour old", st("starting", 99, 3, now - 3600000), []int{99}, bridgeStartClear},
 	}
 	for _, tc := range cases {
-		got, pid, why := decideBridgeStart(tc.st, tc.live, tc.c, now)
+		got, pid, why := decideBridgeStart(tc.st, tc.live)
 		if got != tc.want {
 			t.Fatalf("%s: decision = %v, want %v (why: %s)", tc.name, got, tc.want, why)
 		}
@@ -1015,6 +1012,80 @@ func TestDecideBridgeStart(t *testing.T) {
 		if why == "" {
 			t.Fatalf("%s: the verdict gave no reason", tc.name)
 		}
+	}
+}
+
+// Leg (FIX181): the watchdog-side end of a standing
+// exit hold at an exit episode's completion — the
+// helper ends whichever tracker owns the hold (the
+// front stage, or the suspicion stage), clears the
+// contract seq-precisely (a superseded hold is not
+// the episode's to kill and stands), forgets the
+// tracker, and answers 0 with the contract untouched
+// when no exit hold stands. This is the road
+// sessions 542-546 never had: their suspicion holds
+// stood forever and the parked bridges kept the pids.
+func TestEndExitHold(t *testing.T) {
+	seedWith := func(seq int64) string {
+		return `{"version": 2, "armed": true, "session_id": 5, "session_state": "live", ` +
+			`"bridge_hold": true, "bridge_hold_seq": ` + strconv.FormatInt(seq, 10) + `}`
+	}
+	// The stage owns the hold.
+	swapBridgeContract(t, seedWith(7))
+	var stage bridgeStage
+	stage.begin(5, 7, 1000)
+	stage.waiting = false // the wait already resolved (proceed)
+	var suspect bridgeSuspect
+	if seq := endExitHold(&stage, &suspect); seq != 7 {
+		t.Fatalf("stage-owned: endExitHold = %d, want 7", seq)
+	}
+	if stage.standing {
+		t.Fatal("stage-owned: the stage still stands behind the ended hold")
+	}
+	if c := readBridgeContract(t); c.BridgeHold {
+		t.Fatalf("stage-owned: the contract still requests the hold: %+v", c)
+	}
+	// The suspicion stage owns the hold.
+	swapBridgeContract(t, seedWith(8))
+	stage = bridgeStage{}
+	suspect = bridgeSuspect{sessionID: 5, seq: 8, standing: true}
+	if seq := endExitHold(&stage, &suspect); seq != 8 {
+		t.Fatalf("suspect-owned: endExitHold = %d, want 8", seq)
+	}
+	if suspect.standing || suspect.seq != 0 {
+		t.Fatalf("suspect-owned: the suspicion tracker still stands: %+v", suspect)
+	}
+	if c := readBridgeContract(t); c.BridgeHold {
+		t.Fatalf("suspect-owned: the contract still requests the hold: %+v", c)
+	}
+	// Superseded: the tracker names seq 7, the
+	// contract stands at seq 9 — the newer hold is
+	// not this episode's to kill.
+	swapBridgeContract(t, seedWith(9))
+	stage = bridgeStage{}
+	stage.begin(5, 7, 1000)
+	stage.waiting = false
+	suspect = bridgeSuspect{}
+	if seq := endExitHold(&stage, &suspect); seq != 7 {
+		t.Fatalf("superseded: endExitHold = %d, want 7", seq)
+	}
+	if stage.standing {
+		t.Fatal("superseded: the stage still stands behind its (finished) hold")
+	}
+	if c := readBridgeContract(t); !c.BridgeHold || c.BridgeHoldSeq != 9 {
+		t.Fatalf("superseded: the newer hold was killed: %+v", c)
+	}
+	// No exit hold stands: nothing is the helper's
+	// to end, and a contract hold no tracker owns
+	// is left exactly as it stands.
+	swapBridgeContract(t, seedWith(5))
+	stage = bridgeStage{}
+	suspect = bridgeSuspect{}
+	if seq := endExitHold(&stage, &suspect); seq != 0 {
+		t.Fatalf("none standing: endExitHold = %d, want 0", seq)
+	}
+	if c := readBridgeContract(t); !c.BridgeHold || c.BridgeHoldSeq != 5 {
+		t.Fatalf("none standing: the contract was touched: %+v", c)
 	}
 }
 

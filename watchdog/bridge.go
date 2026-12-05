@@ -156,6 +156,42 @@ package main
 // a recycled-away process's last status can never
 // satisfy a new hold's wait.
 //
+// FIX181 (the field's verdict on 1.1.65, sessions
+// 542-546): the exits all covered and the first load
+// did — then loads 2-6 showed the desktop. The chain:
+// the launcher died during every load, so every exit
+// completed on the relaunch road; the exit hold was
+// a suspicion hold, and NO road closed it out on
+// this side — the observer waits for a bridge-written
+// end, and the bridge, parked at the return when the
+// relaunched room took focus, never wrote one (no
+// release line for holds 21/23/25/27). So no post-exit
+// recycle ever fired; the post-STAND recycle (this
+// side's own bookkeeping) did, and its fresh bridge
+// served the next exit — while the next load stand
+// was addressed to the parked bridge and never
+// appeared in its log at all. Two changes:
+//   - EXIT-EPISODE COMPLETION (endExitHold, wired in
+//     main.go): when this process completes an exit
+//     episode — the return signalled, or the relaunch
+//     road taken — it cancels the exit hold itself,
+//     seq-precisely, against whichever tracker owns
+//     it, and asks the recycle. The bridge-side
+//     release roads (the room stamp, the cap) stay
+//     as the bridge's own safety, and the observer
+//     stays for the ends it can see.
+//   - THE START CENSUS hardens: a standing bridge
+//     whose status shows ANY hold in progress is
+//     wedged by definition — a new incarnation has
+//     no tracker for that hold and can never
+//     release-manage it. FIX179's mid-hold adoption
+//     (a wanted hold within cap + grace reads
+//     "awake") is removed: sessions 542-546's parked
+//     bridge passed exactly that test. Adoption
+//     remains only for idle / failed — the states
+//     that prove the bridge's loop turned after its
+//     last hold.
+//
 // FIX180 (Chris's call): the card stops being a
 // blank slab — it shows the launched table's art.
 // The launcher owns the art: at perform_launch it
@@ -458,22 +494,6 @@ func (b *bridgeRun) ensureSpawned(warm bool) {
 	b.spawnNow()
 }
 
-// bridgeDefaultMaxHoldMs mirrors the bridge's own
-// default safety cap (45 s), which it runs under
-// when a hold request writes bridge_max_hold_ms 0.
-// The start census's staleness bound is built from
-// it (and from the contract's written cap when one
-// stands).
-const bridgeDefaultMaxHoldMs = 45000
-
-// bridgeWedgedGraceMs is the slack the start census
-// allows a standing hold's status beyond the hold's
-// own cap before the bridge is judged parked inside
-// it: the bridge polls its release rules ~10 times
-// a second, so a responsive bridge is never this
-// late letting go.
-const bridgeWedgedGraceMs = 30000
-
 // bridgeRecycleWaitMs bounds the wait for a
 // terminated bridge to actually die — the bridge's
 // one-bridge-per-folder mutex frees only at its
@@ -495,31 +515,33 @@ const (
 
 // decideBridgeStart is the start census's whole
 // law, kept pure for the bench: given the bridge's
-// status file (nil when unreadable), the live
-// bridge processes, the contract as it stands, and
-// now, it answers spawn / adopt / clear, the pid
-// the verdict names, and the reason in plain words
-// (the caller logs it — the decision is field
-// evidence either way). "Ours and awake" is proven
-// from exactly two facts: the status file's pid IS
-// one of the live bridge processes, and its state
-// is one a responsive bridge can be in:
+// status file (nil when unreadable) and the live
+// bridge processes, it answers spawn / adopt /
+// clear, the pid the verdict names, and the reason
+// in plain words (the caller logs it — the decision
+// is field evidence either way). "Ours and awake"
+// is proven from exactly two facts: the status
+// file's pid IS one of the live bridge processes,
+// and its state proves its loop turned after its
+// last hold:
 //
 //   - idle / failed: awake, between holds (failed
 //     is the bridge's word for a hold it could not
 //     start; it idles on and retries the runtime at
 //     the next hold) — adopt.
-//   - holding / starting for the seq the contract
-//     still requests, within that hold's cap (the
-//     contract's written cap, else the 45 s
-//     default) + the grace: mid-hold on a wanted
-//     hold — adopt; its ends are the standing
-//     roads and the recycle follows them.
-//   - holding / starting for a seq the contract no
-//     longer requests, or past the cap + grace: the
-//     bridge holds something nobody wants, or has
-//     outlived its own release rules — it is parked
-//     inside the hold (session 538's shape) — clear.
+//   - holding / starting: a hold IN PROGRESS is
+//     wedged by definition (FIX181). The hold
+//     belongs to a dead incarnation's episode; this
+//     run has no tracker for it and can never
+//     release-manage it, and a bridge that could
+//     still let go on its own would already have
+//     written an end. FIX179 adopted this shape
+//     when the contract still requested the hold
+//     and its cap had not run out — sessions
+//     542-546's parked bridge passed exactly that
+//     test, hold after hold. No contract fact and
+//     no clock reading enters the judgement any
+//     more — clear.
 //   - exited, or a state with no meaning here: a
 //     live process whose word is its own obituary
 //     is on its way out or is not the file's owner
@@ -527,7 +549,7 @@ const (
 //   - no readable status, or a status naming a pid
 //     that is not live: the file describes nothing
 //     the live process can be judged by — clear.
-func decideBridgeStart(st *bridgeStatus, live []int, c *Contract, nowMs int64) (bridgeStartDecision, int, string) {
+func decideBridgeStart(st *bridgeStatus, live []int) (bridgeStartDecision, int, string) {
 	if len(live) == 0 {
 		return bridgeStartSpawn, 0, "no bridge process is running"
 	}
@@ -548,17 +570,7 @@ func decideBridgeStart(st *bridgeStatus, live []int, c *Contract, nowMs int64) (
 	case "idle", "failed":
 		return bridgeStartAdopt, st.PID, "it is awake between holds"
 	case "holding", "starting":
-		if c != nil && c.BridgeHold && c.BridgeHoldSeq == st.HoldSeq {
-			capMs := c.BridgeMaxHoldMs
-			if capMs <= 0 {
-				capMs = bridgeDefaultMaxHoldMs
-			}
-			if nowMs-st.UpdatedUnixMs > capMs+bridgeWedgedGraceMs {
-				return bridgeStartClear, st.PID, "it is parked inside a hold that has outlived its own cap"
-			}
-			return bridgeStartAdopt, st.PID, "it is mid-hold on the hold the contract still requests"
-		}
-		return bridgeStartClear, st.PID, "it shows a hold standing that the contract no longer requests"
+		return bridgeStartClear, st.PID, "it shows a hold in progress - a new run has no tracker for another run's hold, and a bridge that could let go would have written an end"
 	default:
 		return bridgeStartClear, st.PID, "its status state is not one a responsive bridge can be in"
 	}
@@ -623,8 +635,7 @@ func (b *bridgeRun) prepareAtStart(warm bool) {
 	if ok {
 		stp = &st
 	}
-	c, _ := readContract()
-	decision, pid, why := decideBridgeStart(stp, live, c, time.Now().UnixMilli())
+	decision, pid, why := decideBridgeStart(stp, live)
 	switch decision {
 	case bridgeStartAdopt:
 		b.live = true
@@ -747,14 +758,16 @@ const (
 // bridge's first frame. standing outlives waiting: a
 // hold whose wait ended in a PROCEED (the close went
 // ahead under its cover, or the session died under
-// it) still stands in the contract until the bridge's
-// own rules end it — the watchdog cancels a standing
-// hold only on the evaporation road, where the exit
-// itself proved false, and (FIX179) on the wait's
+// it) still stands in the contract until an end
+// closes it out — the evaporation road, where the
+// exit itself proved false; (FIX179) the wait's
 // timeout, where the bridge never reported holding
-// at all: that road now closes the hold out on this
-// side too and asks the recycle, so the next episode
-// is served by a bridge that has never been parked.
+// at all; (FIX181) the completion of the exit
+// episode itself (endExitHold), where the return is
+// already in motion and the hold's cover is spent.
+// The bridge's own rules (the room stamp, the cap)
+// remain its safety throughout, and the observer
+// closes the ends it can see.
 type bridgeStage struct {
 	sessionID  int
 	seq        int64
@@ -845,12 +858,16 @@ const (
 //     bridge never restarts a hold it is already
 //     presenting.
 //   - the session dies under a standing hold: the
-//     tracker is simply left behind (the next
-//     session's observe resets it). The hold itself
-//     STANDS — it covers exactly the return the
-//     death sets in motion, and the bridge's own
-//     rules end it (the returning room's stamp, the
-//     cap, the disarm).
+//     death completes the exit episode, and the
+//     completion roads end the hold on this side
+//     (FIX181's endExitHold — the return the death
+//     sets in motion is the watchdog's own act
+//     from there: the signal or the relaunch). A
+//     hold whose episode somehow completes on no
+//     road is left behind for the next session's
+//     observe to reset, with the bridge's own rules
+//     (the returning room's stamp, the cap, the
+//     disarm) as its end.
 type bridgeSuspect struct {
 	sessionID int
 	seq       int64
@@ -985,6 +1002,50 @@ func endLoadHold(l *bridgeLoadHold) (int64, bool) {
 	}
 	seq := l.takeSeq()
 	return seq, cancelHoldSeq(seq)
+}
+
+// endExitHold is the FIX181 watchdog-side end of a
+// standing EXIT hold at the completion of an exit
+// episode (main.go carries the census of roads that
+// reach it: the return signalled, the relaunch road
+// taken, the closer's give-up judgement). The exit
+// hold is owned by one of two trackers — the front
+// stage (a hold it requested or adopted at the
+// closer's fire) or the suspicion stage (a hold
+// still standing between the suspicion and the
+// fire) — and the end is written against whichever
+// owns it: the tracker forgets the hold, and the
+// contract's clear is seq-precise (cancelHoldSeq —
+// a hold a later request superseded is not this
+// episode's to kill, and its tracker already
+// belongs to the newer episode). Before FIX181 the
+// only ends an exit hold had on this side were the
+// evaporation and timeout roads; the completed
+// episode relied on the bridge seeing the room
+// stamp and the observer closing the end out —
+// sessions 542-546 showed the bridge parked at the
+// return writing nothing, the tracker standing
+// forever, and no recycle ever asked. The bridge's
+// own release roads (the stamp, its cap) remain
+// its safety, and the observer still closes the
+// ends it can see; this is the watchdog finishing
+// its own episode. Returns the ended hold's seq
+// (0 = no exit hold stood).
+func endExitHold(stage *bridgeStage, suspect *bridgeSuspect) int64 {
+	if stage.standing {
+		seq := stage.seq
+		cancelHoldSeq(seq)
+		stage.standing = false
+		return seq
+	}
+	if suspect.standing {
+		seq := suspect.seq
+		cancelHoldSeq(seq)
+		suspect.standing = false
+		suspect.seq = 0
+		return seq
+	}
+	return 0
 }
 
 // bridgeStatusEndsHold is the observer's whole

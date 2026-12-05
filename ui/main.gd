@@ -34785,8 +34785,9 @@ func _run_core_test() -> void:
 	# bridge_card_art_for - the write-out road) names the
 	# written PNG for a game with art and "" for a game
 	# without; the written file exists beside the contract
-	# and decodes at the card face's own size, whatever
-	# shape or format the game's face arrived in.
+	# and decodes at the bridge copy's size (FIX181: 2x
+	# the wall face's, native-capped), whatever shape or
+	# format the game's face arrived in.
 	contract.game_card_art_path = "C:/cards/pharaoh.png"
 	_expect(contract.save_to_disk(), "fix180: contract carrying the art feed saves", failures)
 	var contract8: WatchdogContract = WatchdogContract.load_from_disk()
@@ -34815,8 +34816,36 @@ func _run_core_test() -> void:
 	_expect(FileAccess.file_exists(fix180_card),
 		"fix180: the bridge card file exists beside the contract", failures)
 	var fix180_img: Image = Image.new()
-	_expect(fix180_img.load(fix180_card) == OK and fix180_img.get_size() == RoomView.CARD_FACE_PX,
-		"fix180: the written card image decodes at the face size (496x864, cover-cropped from landscape)", failures)
+	# FIX181: the written card is prepared at the bridge
+	# copy's own size (2x the wall face's, 992x1728),
+	# native-capped - this 300x200 source cover-crops to
+	# 115x200 at the face aspect, and the cap keeps it
+	# there instead of upscaling it to the target.
+	_expect(fix180_img.load(fix180_card) == OK and fix180_img.get_size() == Vector2i(115, 200),
+		"fix181: the written card image decodes at the source's capped native size (115x200, cover-cropped from landscape, never upscaled)", failures)
+	# FIX181: a source that supports the full bridge
+	# size gets it exactly - 1200x2400 cover-crops to
+	# 1200x2090 at the face aspect, both dimensions
+	# past the target, so the written card is the
+	# full 992x1728.
+	var fix181_big: Image = Image.create(1200, 2400, false, Image.FORMAT_RGBA8)
+	fix181_big.fill(Color(0.2, 0.5, 0.8, 1.0))
+	var fix181_big_path: String = "user://core_test_fix180/face_big.png"
+	_expect(fix181_big.save_png(fix181_big_path) == OK, "fix181: the large face fixture saves", failures)
+	var fix181_bgame: GameEntry = GameEntry.new()
+	fix181_bgame.art_path = fix181_big_path
+	_expect(LaunchService.bridge_card_art_for(fix181_bgame) == LaunchService.bridge_card_path_absolute(),
+		"fix181: a large-faced game names the bridge card file", failures)
+	var fix181_bimg: Image = Image.new()
+	_expect(fix181_bimg.load(LaunchService.bridge_card_path_absolute()) == OK and fix181_bimg.get_size() == RoomView.CARD_FACE_PX * 2,
+		"fix181: the written card image decodes at the full bridge size (992x1728)", failures)
+	# FIX181: the wall's own preparation is untouched -
+	# the shared function at the wall's size and its
+	# standing (uncapped) behaviour still resizes the
+	# same small source to exactly 496x864.
+	var fix181_wall: Image = TextureFactory.prepare_face_image(fix180_src, RoomView.CARD_FACE_PX)
+	_expect(fix181_wall != null and fix181_wall.get_size() == RoomView.CARD_FACE_PX,
+		"fix181: the wall's preparation still yields exactly the face size (496x864)", failures)
 	var fix180_webp: String = "user://core_test_fix180/face_src.webp"
 	_expect(fix180_src.save_webp(fix180_webp) == OK, "fix180: the WebP face fixture saves", failures)
 	var fix180_wgame: GameEntry = GameEntry.new()

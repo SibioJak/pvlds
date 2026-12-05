@@ -734,7 +734,18 @@ static func load_photo_texture(path: String) -> Texture2D:
 ## rig - see art_texture_from_image). Pure Image work, no
 ## texture creation, no node access: worker-thread safe, like
 ## decode_art_image.
-static func prepare_face_image(img: Image, face_px: Vector2i) -> Image:
+##
+## FIX181: cap_at_native serves the bridge card's copy
+## (LaunchService.bridge_card_art_for). The wall's call
+## leaves it false and keeps this function's exact
+## standing behaviour - resize to face_px, upscaling a
+## smaller source as it always has. With the cap set,
+## the resize target shrinks proportionally so neither
+## dimension exceeds the cropped source's own size: a
+## source smaller than the target keeps its native
+## resolution (cover-cropped, never upscaled), and a
+## source that supports the target gets it in full.
+static func prepare_face_image(img: Image, face_px: Vector2i, cap_at_native: bool = false) -> Image:
 	if img == null or img.is_empty() or face_px.x <= 0 or face_px.y <= 0:
 		return null
 	var work: Image = img.duplicate() as Image
@@ -748,8 +759,21 @@ static func prepare_face_image(img: Image, face_px: Vector2i) -> Image:
 		var crop_h: int = maxi(1, int(round(float(work.get_width()) / target_aspect)))
 		var y0: int = maxi(0, (work.get_height() - crop_h) / 2)
 		work = work.get_region(Rect2i(0, y0, work.get_width(), crop_h))
-	if work.get_size() != face_px:
-		work.resize(face_px.x, face_px.y, Image.INTERPOLATE_LANCZOS)
+	var target: Vector2i = face_px
+	if cap_at_native:
+		var native_scale: float = minf(1.0, minf(
+			float(work.get_width()) / float(face_px.x),
+			float(work.get_height()) / float(face_px.y)))
+		target = Vector2i(
+			maxi(1, int(round(float(face_px.x) * native_scale))),
+			maxi(1, int(round(float(face_px.y) * native_scale))))
+		# The crop's own rounding can leave the two axes a
+		# pixel out of step; the clamp makes "never past
+		# native" exact, per axis.
+		target.x = mini(target.x, work.get_width())
+		target.y = mini(target.y, work.get_height())
+	if work.get_size() != target:
+		work.resize(target.x, target.y, Image.INTERPOLATE_LANCZOS)
 	# FIX162: the prepared image becomes the card material's own
 	# texture (no composed capture follows it any more), so it
 	# carries its own mip chain — generated HERE, the one place

@@ -131,7 +131,7 @@ import (
 // session header line alongside the launcher version the
 // contract carries, so a field log names both halves of the
 // pair that produced it.
-const WatchdogVersion = "1.1.65"
+const WatchdogVersion = "1.1.66"
 
 type Contract struct {
 	Version int  `json:"version"`
@@ -648,6 +648,10 @@ func main() {
 	// status proves it awake and cleared when wedged,
 	// before any spawn — a parked bridge (session
 	// 538's shape) must not inherit this run's holds.
+	// FIX181: "awake" narrows to idle / failed — a
+	// status showing any hold in progress is wedged
+	// by definition (decideBridgeStart carries the
+	// law and its sessions 542-546 evidence).
 	// bridge=off stands the whole duty down, census
 	// included: no spawn, no holds, no recycling.
 	if runDiag := readDiag(cdir); runDiag.bridgeOff {
@@ -1530,6 +1534,17 @@ func main() {
 					// stays log-only, exactly as today.
 					if decideReturnSignal(c.SessionState, c.HoldResident, launcherAlive(c, 0)) {
 						signalReturn(c, "the closer gave up on the standing editor - the session-end judgement stands")
+						// FIX181: the signal completes the
+						// exit episode — the watchdog ends
+						// any standing exit hold itself
+						// (bridge.go's endExitHold) and
+						// asks the recycle, instead of
+						// leaving the hold to the bridge's
+						// room-stamp road and the observer.
+						if seq := endExitHold(&sessionBridgeStage, &sessionSuspect); seq != 0 {
+							logf("watchdog: session %d: exit hold (seq %d) ended by the watchdog: the return is signalled (the closer's give-up judgement)", c.SessionID, seq)
+							sessionRecycle.ask("the exit episode completed (the return was signalled)")
+						}
 					} else if !fix167OldLog {
 						// FIX167: the give-up site confesses a
 						// refusal too (the census's second
@@ -1583,9 +1598,12 @@ func main() {
 				// hold-exit disarm), so the cancel is
 				// written here, ahead of the split. (A
 				// suspicion or exit-stage hold is NOT
-				// cancelled here: those cover the return
-				// this death sets in motion — see the
-				// FIX174 note below.)
+				// cancelled here: it is ended at the
+				// completion roads below — FIX181 —
+				// or, on the failed-load mark and the
+				// hold-exit disarm, by the roads the
+				// census at bridge.go's endExitHold
+				// names.)
 				if seq, _ := endLoadHold(&sessionBridgeLoad); seq != 0 {
 					logf("watchdog: session %d: load stand released (seq %d): the game died during the load", c.SessionID, seq)
 					// FIX179: the stand has ended on this
@@ -1600,12 +1618,25 @@ func main() {
 				// FIX174: a bridge stage waiting on this
 				// session's close ends its wait here — the
 				// close it stood in front of will never be
-				// sent (the game died on its own). The hold
-				// itself stands: the bridge's own rules end
-				// it (the returning room's stamp, the cap,
-				// the disarm), and cancelling it would
-				// uncover exactly the return this death sets
-				// in motion.
+				// sent (the game died on its own).
+				// FIX181 amends the hold's story: the
+				// death completes the exit episode, and
+				// the completion roads below (the return
+				// signal, the relaunch) now end a
+				// standing exit hold on this side
+				// (endExitHold) — FIX174's "the hold
+				// itself stands" relied on the bridge
+				// seeing the returning room's stamp, and
+				// sessions 542-546 showed a bridge parked
+				// at the return never seeing anything
+				// again. The hold-exit disarm road above
+				// is the one road that does not reach the
+				// helper: the contract disarms in the
+				// same write and this process stands
+				// down — the bridge's disarm rule ends
+				// the hold, and the next run's start
+				// census (FIX181) clears whatever bridge
+				// still shows one.
 				if sessionBridgeStage.sessionID == c.SessionID {
 					sessionBridgeStage.endWait()
 				}
@@ -1647,6 +1678,19 @@ func main() {
 					// exactly as today.
 					logf("watchdog: game process died, session %d; the launcher is resident (stay-in-VR hold)", c.SessionID)
 					signalReturn(c, "game exited")
+					// FIX181: the signal completes the
+					// exit episode — the watchdog ends
+					// any standing exit hold itself and
+					// asks the recycle (the census is at
+					// bridge.go's endExitHold). Sessions
+					// 542-546 never reached this road
+					// (their launcher died in the load);
+					// the relaunch road below is the one
+					// their shape exercises.
+					if seq := endExitHold(&sessionBridgeStage, &sessionSuspect); seq != 0 {
+						logf("watchdog: session %d: exit hold (seq %d) ended by the watchdog: the return is signalled", c.SessionID, seq)
+						sessionRecycle.ask("the exit episode completed (the return was signalled)")
+					}
 					continue
 				} else {
 					logf("watchdog: game process died, session %d; relaunching launcher", c.SessionID)
@@ -1659,6 +1703,22 @@ func main() {
 					// untouched; this is its footnote.
 					if c.SessionState == "live" && !fix167OldLog {
 						logf("watchdog: session %d: the return was not signalled (%s); the standing relaunch road stands", c.SessionID, refusalWithDeath(c, sessionDeathWatch))
+					}
+					// FIX181: the relaunch completes the
+					// exit episode just as the signal does
+					// — the game is over and the room is
+					// coming back either way — so the
+					// watchdog ends any standing exit hold
+					// itself and asks the recycle. This
+					// is the road sessions 542-546 took
+					// five times running: their suspicion
+					// holds stood forever on the old law,
+					// the parked bridges kept the runs'
+					// bridge pids, and every later load
+					// stand was addressed to a deaf bridge.
+					if seq := endExitHold(&sessionBridgeStage, &sessionSuspect); seq != 0 {
+						logf("watchdog: session %d: exit hold (seq %d) ended by the watchdog: the exit episode completed (the relaunch road)", c.SessionID, seq)
+						sessionRecycle.ask("the exit episode completed (the relaunch road)")
 					}
 					relaunch(c, "game exited")
 					continue
