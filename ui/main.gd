@@ -322,7 +322,10 @@ var _artdark_shot_url: String = "" ## FIX124 artdark mode: the db shot URL the u
 var _artdark_pushed_msec: int = 0 ## FIX124 artdark mode: when the current phase's push landed (the settle clock the shot-survival legs judge after)
 var _artdark_match_judged: bool = false ## FIX124 artdark mode: the match legs run once, on the first standing rows
 var _tournament_pairing_stage: int = 0 ## full mode phase 13 (the standing-pair proof): step out, verify, step back, verify
-var _tournament_rendered_flip: int = 0 ## full mode phase 3: 0 seat the season card, 1 centre + Y-inert judge, 2 judged on its standing board
+var _tournament_rendered_flip: int = 0 ## full mode phase 3: 0 seat the season card, 1 centre + Y-inert judge, 2 judged on its standing board, 3-6 the FIX187 board-door cycle (condensed back, full back, home)
+var _tournament_fix187_spec1_rows: int = -1 ## FIX187 cycle legs: the condensed back's dressed row count, recorded at stage 4 for the stage-5 comparison
+var _tournament_fix187_condensed: int = -1 ## FIX187 cycle legs: the challenge's condensed entry count (board_rows)
+var _tournament_fix187_full: int = -1 ## FIX187 cycle legs: the challenge's full entry count (full_board_rows)
 var _tournament_entry_msec: int = 0 ## GRADFIX6 item 3: first-entry stamps - when the rail press landed
 var _tournament_entry_last_msec: int = 0 ## the driver's previous frame stamp inside the entry window
 var _tournament_entry_gap_max: int = 0 ## the worst inter-frame gap inside the entry window (the freeze, measured)
@@ -1667,6 +1670,15 @@ func _ready() -> void:
 	var fix186_nc: String = OS.get_environment("PVLDS_FIX186_NC")
 	if fix186_nc != "":
 		WovpChallenge.debug_fix186_nc = fix186_nc
+	# The FIX187 negative control (harness env
+	# PVLDS_FIX187_NC): set in the same breath -
+	# "noflip" restores the pre-FIX187 Tournament Room
+	# (the board door inert, no tournament card turns).
+	# The matcher's "exactver" value is read by the
+	# scanner itself, at call time.
+	var fix187_nc: String = OS.get_environment("PVLDS_FIX187_NC")
+	if fix187_nc != "":
+		RoomView.debug_fix187_nc = fix187_nc
 	var submit2_nc: String = OS.get_environment("PVLDS_SUBMIT2_NC")
 	if submit2_nc != "":
 		WovpClient.debug_submit2_nc = submit2_nc
@@ -22994,8 +23006,8 @@ func _ro_library_transient_legs() -> void:
 func _ro_tournie_legs() -> void:
 	_ro_expect(_room.status_plate_text() == "Y - SUBMIT A SCORE",
 		"tournie controls line: Y - SUBMIT A SCORE stands on the low plate (got '%s')" % _room.status_plate_text())
-	_ro_expect(_room.status_sub_text() == "A - PLAY · X - MY SUBMISSIONS",
-		"tournie controls line: A - PLAY · X - MY SUBMISSIONS stands under the headline (got '%s')" % _room.status_sub_text())
+	_ro_expect(_room.status_sub_text() == "A - PLAY · X - MY SUBMISSIONS · MENU - TOP 10",
+		"tournie controls line: A - PLAY · X - MY SUBMISSIONS · MENU - TOP 10 stands under the headline - every tournie command named, FIX187's board door included (got '%s')" % _room.status_sub_text())
 	var psz: Vector2 = _room.status_plate_size()
 	_ro_expect(psz.y > 0.10,
 		"tournie controls line: the plate grows for the controls line (size %s, shipped height 0.088)" % str(psz))
@@ -30106,11 +30118,93 @@ func _drive_tournament_full() -> void:
 					var rseason: WovpChallenge = (rrows[0] as Dictionary).get("challenge") as WovpChallenge if rrows.size() >= 1 else null
 					if rseason != null and str(rentry.get("challenge_id", "")) == rseason.challenge_id \
 							and bool(rentry.get("texture_real", false)):
+						# FIX187: the cycle legs (stages 3-6)
+						# run HERE, while the room still stands
+						# in the Tournament Room on the centred
+						# season card - _tournament_leg_rendered
+						# ends by LEAVING the room, so it is
+						# called at stage 6's end instead, with
+						# the cycle closed and the front standing.
+						_tournament_smoke_wait = 0
+						_tournament_rendered_flip = 3
+					elif _tournament_smoke_wait > 900:
+						_tournament_fail("rendered: the season board never stood rendered beside its card")
+						_finish_tournament_smoke()
+				3:
+					# FIX187 (Part B): the board door's cycle,
+					# on the centred season card. Record the
+					# challenge's two entry counts first (the
+					# condensed set and the full set), prove
+					# nothing stands turned, then press the
+					# door (cycle_card_board - the MENU/START
+					# input's own function).
+					# The guard waits for the season card
+					# standing as itself - a challenge row
+					# centred with its board rendered - the
+					# same patience stage 2 showed, so the
+					# press is never spent on a card the door
+					# would rightly refuse.
+					var f187rows: Array = _room.tournament_rows()
+					var f187ch: WovpChallenge = (f187rows[0] as Dictionary).get("challenge") as WovpChallenge if f187rows.size() >= 1 else null
+					if f187ch != null and _room.centre_index() == 0 and not _room.page_slide_active() and _tournament_smoke_wait >= 4 \
+							and bool(_tournament_board_entry(0).get("texture_real", false)):
+						_tournament_fix187_condensed = f187ch.board_rows(_room._wovp_user_id).size()
+						_tournament_fix187_full = f187ch.full_board_rows(_room._wovp_user_id).size()
+						_tournament_expect(not bool(_room.flip_state().get("active", true)),
+							"fix187 cycle: no flip stands before the first press")
+						_room.cycle_card_board()
+						_tournament_rendered_flip = 4
+						_tournament_smoke_wait = 0
+					elif _tournament_smoke_wait > 900:
+						_tournament_fail("fix187 cycle: the season card never re-stood as a challenge card with its board rendered")
+						_finish_tournament_smoke()
+				4:
+					var fs4: Dictionary = _room.flip_state()
+					if bool(fs4.get("open", false)) and float(fs4.get("t", 0.0)) >= 0.99 and bool(fs4.get("texture_real", false)):
+						_tournament_expect(int(fs4.get("stage", 0)) == 1 and str(fs4.get("board_kind", "")) == "condensed",
+							"fix187 cycle: the first press turns the card to its condensed board (stage 1)")
+						_tournament_expect(str(fs4.get("standing_key", "")).ends_with("|flip1"),
+							"fix187 cycle: the condensed back stands under its stage-1 key")
+						var spec1: Dictionary = _room._card_back_spec(0)
+						_tournament_fix187_spec1_rows = (spec1.get("rows", []) as Array).size()
+						_tournament_expect(not bool(spec1.get("full_board", true)) and _tournament_fix187_spec1_rows >= _tournament_fix187_condensed,
+							"fix187 cycle: the standing back is the condensed spec, dressing every condensed entry")
+						_room.cycle_card_board()
+						_tournament_rendered_flip = 5
+						_tournament_smoke_wait = 0
+					elif _tournament_smoke_wait > 600:
+						_tournament_fail("fix187 cycle: the focused card never turned to its condensed board")
+						_finish_tournament_smoke()
+				5:
+					var fs5: Dictionary = _room.flip_state()
+					if int(fs5.get("stage", 0)) == 2 and bool(fs5.get("open", false)) and float(fs5.get("t", 0.0)) >= 0.99 and bool(fs5.get("texture_real", false)):
+						_tournament_expect(str(fs5.get("board_kind", "")) == "full",
+							"fix187 cycle: the second press advances the back to the full board (stage 2)")
+						_tournament_expect(str(fs5.get("standing_key", "")).ends_with("|flip2"),
+							"fix187 cycle: the full back stands under its stage-2 key")
+						var spec2: Dictionary = _room._card_back_spec(0)
+						var note_delta: int = _tournament_fix187_spec1_rows - _tournament_fix187_condensed
+						_tournament_expect(bool(spec2.get("full_board", false)) and str(spec2.get("band_text", "")).ends_with("TOP 10")
+							and (spec2.get("rows", []) as Array).size() == _tournament_fix187_full + note_delta,
+							"fix187 cycle: the full spec dresses the whole full set (top 10 + neighbourhood) and names itself TOP 10")
+						_room.cycle_card_board()
+						_tournament_rendered_flip = 6
+						_tournament_smoke_wait = 0
+					elif _tournament_smoke_wait > 600:
+						_tournament_fail("fix187 cycle: the condensed back never advanced to the full board")
+						_finish_tournament_smoke()
+				6:
+					if not bool(_room.flip_state().get("active", true)):
+						_tournament_expect(int(_room.flip_state().get("stage", -1)) == 0,
+							"fix187 cycle: the third press turns the card home - the front stands, the cycle is closed")
+						# The rendered legs run now, as they
+						# did at stage 2 before FIX187 - their
+						# tail leaves the room for phase 4.
 						_tournament_leg_rendered()
 						_tournament_smoke_wait = 0
 						_tournament_smoke_phase = 4
-					elif _tournament_smoke_wait > 900:
-						_tournament_fail("rendered: the season board never stood rendered beside its card")
+					elif _tournament_smoke_wait > 600:
+						_tournament_fail("fix187 cycle: the full board never turned home")
 						_finish_tournament_smoke()
 		13:
 			# The standing pair (GRADFIX7 item 2 - the
@@ -37042,6 +37136,162 @@ func _run_core_test() -> void:
 		var f186_b6: Array = (f186_make.call("ko_battle_royale", 6, 2) as WovpChallenge).board_rows(f186_uid)
 		_expect(f186_seq.call(f186_b6) == ["score:1", "score:2", "score:3", "score:4", "score:5", "score:6"],
 			"fix186: a 6-row KO Battle Royale board shows all six, no divider (a royale this short cuts nobody)", failures)
+	# FIX187 (Part B1): the full board's entry set -
+	# the top 10 whole, his neighbourhood below a gap
+	# divider when he stands outside them, the no-score
+	# note when he has no row. Built in code like the
+	# FIX186 boards above, read with the same sequence
+	# reader.
+	var f187_uid: String = "fix187-him"
+	var f187_make: Callable = func(type_code: String, n: int, his_pos: int) -> WovpChallenge:
+		var c: WovpChallenge = WovpChallenge.new()
+		c.type_code = type_code
+		for i: int in range(1, n + 1):
+			var r: WovpScoreRow = WovpScoreRow.new()
+			r.position = i
+			r.score = float((n + 1 - i) * 1000000)
+			r.participant_name = "Player %d" % i
+			r.user_id = f187_uid if i == his_pos else "fix187-other-%d" % i
+			c.rows.append(r)
+		return c
+	var f187_seq: Callable = func(board: Array) -> Array:
+		var seq: Array = []
+		for e: Variant in board:
+			var ed: Dictionary = e
+			seq.append(str(ed.get("kind", "")) + ":" + str((ed.get("row") as WovpScoreRow).position if ed.get("row") is WovpScoreRow else 0))
+		return seq
+	var f187_mines: Callable = func(board: Array) -> int:
+		var n: int = 0
+		for e: Variant in board:
+			if bool((e as Dictionary).get("mine", false)):
+				n += 1
+		return n
+	var f187_a: Array = (f187_make.call("season", 17, 14) as WovpChallenge).full_board_rows(f187_uid)
+	_expect(f187_seq.call(f187_a) == ["score:1", "score:2", "score:3", "score:4", "score:5", "score:6", "score:7", "score:8", "divider:0", "score:9", "score:10", "divider:0", "score:12", "score:13", "score:14", "score:15", "score:16"]
+		and f187_mines.call(f187_a) == 1,
+		"fix187: a 17-row season board's full set is the top 10 (promotion divider after #8), a gap divider, then his 12-16 neighbourhood with his #14 marked", failures)
+	var f187_b: Array = (f187_make.call("season", 14, 11) as WovpChallenge).full_board_rows(f187_uid)
+	_expect(f187_seq.call(f187_b) == ["score:1", "score:2", "score:3", "score:4", "score:5", "score:6", "score:7", "score:8", "divider:0", "score:9", "score:10", "divider:0", "score:11", "score:12", "score:13"]
+		and f187_mines.call(f187_b) == 1,
+		"fix187: his #11 neighbourhood starts at his row - the shown 9 and 10 are never repeated", failures)
+	var f187_c: Array = (f187_make.call("season", 14, 5) as WovpChallenge).full_board_rows(f187_uid)
+	_expect(f187_seq.call(f187_c) == ["score:1", "score:2", "score:3", "score:4", "score:5", "score:6", "score:7", "score:8", "divider:0", "score:9", "score:10"]
+		and f187_mines.call(f187_c) == 1,
+		"fix187: a full set whose owner stands inside the top 10 carries no neighbourhood", failures)
+	var f187_d: Array = (f187_make.call("season", 14, 0) as WovpChallenge).full_board_rows(f187_uid)
+	_expect(f187_seq.call(f187_d) == ["score:1", "score:2", "score:3", "score:4", "score:5", "score:6", "score:7", "score:8", "divider:0", "score:9", "score:10", "note:0"],
+		"fix187: a full set he has no score on ends with the no-score note", failures)
+	var f187_e: Array = (f187_make.call("ko_battle_royale", 25, 20) as WovpChallenge).full_board_rows(f187_uid)
+	_expect(f187_seq.call(f187_e) == ["score:1", "score:2", "score:3", "score:4", "score:5", "score:6", "score:7", "score:8", "score:9", "score:10", "divider:0", "score:18", "score:19", "score:20", "score:21", "score:22"]
+		and f187_mines.call(f187_e) == 1,
+		"fix187: a 25-row royale's full set is the top 10 (its cut line at 15 is not among them), a gap divider, then his 18-22 neighbourhood", failures)
+	var f187_f_ch: WovpChallenge = f187_make.call("season", 6, 1) as WovpChallenge
+	_expect(f187_seq.call(f187_f_ch.full_board_rows(f187_uid)) == f187_seq.call(f187_f_ch.board_rows(f187_uid)),
+		"fix187: a board of 10 or fewer rows - the full set IS the condensed set", failures)
+	var f187_a1: Array = (f187_make.call("season", 17, 14) as WovpChallenge).full_board_rows(f187_uid, 1)
+	_expect(f187_seq.call(f187_a1) == ["score:1", "score:2", "score:3", "score:4", "score:5", "score:6", "score:7", "score:8", "divider:0", "score:9", "score:10", "divider:0", "score:13", "score:14", "score:15"],
+		"fix187: the span-1 full set trims the neighbourhood to one neighbour each side - the top 10 and both dividers stand", failures)
+	var f187_a0: Array = (f187_make.call("season", 17, 14) as WovpChallenge).full_board_rows(f187_uid, 0)
+	_expect(f187_seq.call(f187_a0) == ["score:1", "score:2", "score:3", "score:4", "score:5", "score:6", "score:7", "score:8", "divider:0", "score:9", "score:10", "divider:0", "score:14"],
+		"fix187: the span-0 full set is the top 10, the dividers, and his row alone", failures)
+	var f187_spec: Dictionary = RoomSpecs.tournament_full_board_spec(f187_make.call("season", 17, 14) as WovpChallenge, true, f187_uid, int(Time.get_unix_time_from_system()), true, {})
+	_expect(bool(f187_spec.get("full_board", false)) and str(f187_spec.get("band_text", "")).ends_with("TOP 10")
+		and (f187_spec.get("rows", []) as Array).size() == f187_a0.size(),
+		"fix187: the full-board spec names itself TOP 10 and trims the 17-row board's neighbourhood to his row alone before it ever touches the top 10 (the legibility ladder)", failures)
+	# FIX187 (Part A): version equivalence - the unit
+	# law first, then the field's own shape end to end.
+	# Under PVLDS_FIX187_NC=exactver the matcher's test
+	# is exact strings again and the fixture legs below
+	# fail by name.
+	_expect(VpsDatabase.versions_equivalent("1.0", "1.0.0") and VpsDatabase.versions_equivalent("1.0.0", "1.0")
+		and VpsDatabase.versions_equivalent("2", "2.0.0") and VpsDatabase.versions_equivalent("1.0.0", "1.0.0"),
+		"fix187: trailing precision is the same version (1.0 == 1.0.0, both directions)", failures)
+	_expect(not VpsDatabase.versions_equivalent("1.0", "1.0.1") and not VpsDatabase.versions_equivalent("1.0.1", "1.0")
+		and not VpsDatabase.versions_equivalent("1.0", "1.00.1"),
+		"fix187: a real component is never dropped (1.0 != 1.0.1, 1.0 != 1.00.1)", failures)
+	_expect(VpsDatabase.versions_equivalent("1.52-2.6", "1.52-2.6") and not VpsDatabase.versions_equivalent("1.52-2.6", "1.52")
+		and not VpsDatabase.versions_equivalent("1.52", "1.52-2.6"),
+		"fix187: suffixed versions compare exact-string only (1.52-2.6 is itself, never 1.52)", failures)
+	_expect(LibraryScanner._versions_match("1.0", "1.0.0") and not LibraryScanner._versions_match("1.0", "1.0.1"),
+		"fix187: the matcher's version test is equivalence, not exact strings", failures)
+	# The Shadow fixture: the game's REAL eight db
+	# records (live VPS db, 2026-12-06 - ids, versions,
+	# authors, slugs in db order). His file names the
+	# VPW Mod with the short version "v1.0"; the record
+	# states "1.0.0". Pre-FIX187 the slug road's exact
+	# test passed the right record over and the ladder
+	# landed on the Ejse83/Bigus LED Mod (the first
+	# record stating exactly "1.0").
+	var f187_root_user: String = "user://core_test_fix187"
+	var f187_root: String = ProjectSettings.globalize_path(f187_root_user)
+	_wipe_tree(f187_root)
+	var f187_user_dir: DirAccess = DirAccess.open("user://")
+	if f187_user_dir != null and not f187_user_dir.dir_exists("core_test_fix187"):
+		f187_user_dir.make_dir("core_test_fix187")
+	if f187_user_dir != null and not f187_user_dir.dir_exists("core_test_fix187/tables"):
+		f187_user_dir.make_dir("core_test_fix187/tables")
+	var f187_img: String = "https://virtualpinballspreadsheet.github.io/vps-db/img/"
+	var f187_db_data: Array = [
+		{"id": "bzDWLumS", "name": "The Shadow", "manufacturer": "Bally", "year": 1994, "type": "SS",
+			"romFiles": [{"id": "M2gmnny1", "version": "ts_lx5", "authors": ["Destruk"], "urls": [{"url": "https://www.vpforums.org/index.php?app=downloads&showfile=212"}]}],
+			"tableFiles": [
+				{"id": "m7ZygXzkG3", "version": "1.0.0", "tableFormat": "VPX", "createdAt": 1788722627643, "authors": ["VPW", "Sixtoe", "DoughNut", "Burger", "Tomate", "Apophis", "DGrimmReaper", "Skitso", "Markrock76", "Bord", "Alessio"], "features": ["Hybrid", "VR", "nFozzy", "Fleep"], "imgUrl": f187_img + "m7ZygXzkG3_1788722636223.webp", "urls": [{"url": "https://vpuniverse.com/files/file/31690-the-shadow-vpw-mod-bally-1994/"}]},
+				{"id": "_Aor1Rtj64", "version": "1.0.0", "tableFormat": "VPX", "createdAt": 1763333484527, "authors": ["Fidiko", "Skitso", "Alessio", "Markrock76", "Thalamus", "Sixtoe", "Arngrim", "Bord"], "features": ["VPU Patch", "MOD"], "imgUrl": f187_img + "_Aor1Rtj64_1763333607326.webp", "urls": [{"url": "https://vpuniverse.com/files/file/27423-the-shadow-fidiko-cabinet-mod/"}]},
+				{"id": "i5ldrqtLJp", "version": "1.0", "tableFormat": "VPX", "createdAt": 1724112000000, "authors": ["Ejse83", "Bigus1", "Skitso", "Alessio", "Markrock76", "Bord"], "features": ["MOD"], "imgUrl": f187_img + "i5ldrqtLJp_1724265387014.webp", "urls": [{"url": "https://vpuniverse.com/files/file/21413-the-shadow-bally-1994-ejse83-led-mod-bigusmod-table10/"}]},
+				{"id": "6QyE3RLTxv", "version": "1.0", "tableFormat": "VPX", "createdAt": 1674082800000, "authors": ["Bigus1", "Alessio", "Skitso", "Markrock76", "Bord", "Thalamus", "Arngrim"], "features": ["MOD"], "imgUrl": f187_img + "bzDWLumS_table_1674273985012.webp", "urls": [{"url": "https://www.vpforums.org/index.php?app=downloads&showfile=17050"}]},
+				{"id": "AZBfX7jsjO", "version": "1.0.0", "tableFormat": "VPX", "createdAt": 1617746400000, "authors": ["Sixtoe", "Alessio", "Skitso", "Markrock76", "Bord", "Thalamus", "Arngrim"], "features": ["MOD", "VR"], "imgUrl": f187_img + "bzDWLumS_table_1665256952612.webp", "urls": [{"url": "https://vpuniverse.com/files/file/6028-the-shadow-minimal-vr-room-bally-1994/"}]},
+				{"id": "FTlqP3KC", "version": "1.52-2.6", "tableFormat": "VPX", "createdAt": 1599861600000, "authors": ["Morttis", "Arconovum", "Skitso", "Alessio", "Htamas", "Chriz99", "Markrock76", "Thalamus", "Arngrim", "Bord"], "features": ["MOD", "FSS"], "imgUrl": f187_img + "FTlqP3KC_1776345530395.webp", "urls": [{"url": "https://fss-pinball.com"}]},
+				{"id": "XpGd2K5j", "version": "1.52", "tableFormat": "VPX", "createdAt": 1553727600000, "authors": ["Skitso", "Alessio", "Markrock76", "Thalamus", "Arngrim", "Bord"], "features": ["MOD"], "imgUrl": f187_img + "bzDWLumS_table_1687579115242.webp", "urls": []},
+				{"id": "yfPwDiVATe", "version": "1.2", "tableFormat": "VPX", "createdAt": 1508889600000, "authors": ["Alessio"], "features": [], "imgUrl": "", "urls": []},
+			]},
+		{"id": "fix187twin", "name": "Twin Spires", "manufacturer": "Bally", "year": 1994, "type": "SS",
+			"romFiles": [],
+			"tableFiles": [
+				{"id": "f187-y", "version": "1.0", "tableFormat": "VPX", "createdAt": 1600000000000, "authors": ["Other"], "features": [], "imgUrl": "", "urls": []},
+				{"id": "f187-x", "version": "1.0.0", "tableFormat": "VPX", "createdAt": 1600000001000, "authors": ["Slugger"], "features": [], "imgUrl": "", "urls": [{"url": "https://vpuniverse.com/files/file/90002-twin-spires-bally-1994/"}]},
+				{"id": "f187-z", "version": "2.0", "tableFormat": "VPX", "createdAt": 1600000002000, "authors": ["Slugger"], "features": [], "imgUrl": "", "urls": [{"url": "https://vpuniverse.com/files/file/90003-twin-spires-bally-1994/"}]},
+			]},
+		{"id": "fix187neg", "name": "Solo Negative", "manufacturer": "Bally", "year": 1994, "type": "SS",
+			"romFiles": [],
+			"tableFiles": [
+				{"id": "f187-n", "version": "1.0.1", "tableFormat": "VPX", "createdAt": 1600000000000, "authors": ["Solo"], "features": [], "imgUrl": "", "urls": []},
+			]},
+	]
+	_expect(_write_text_file(f187_root_user.path_join("vpsdb.json"), JSON.stringify(f187_db_data)),
+		"fix187: the fixture db is written", failures)
+	var f187_db: VpsDatabase = VpsDatabase.new()
+	_expect(f187_db.load_db(f187_root_user.path_join("vpsdb.json")), "fix187: the fixture db loads", failures)
+	var f187_tables_user: String = f187_root_user.path_join("tables")
+	_expect(_write_text_file(f187_tables_user.path_join("The Shadow (Bally 1994) VPW Mod v1.0.vpx"), "fixture"),
+		"fix187: his Shadow file is planted", failures)
+	_expect(_write_text_file(f187_tables_user.path_join("Twin Spires (Bally 1994) v1.0.vpx"), "fixture"),
+		"fix187: the twin file is planted", failures)
+	_expect(_write_text_file(f187_tables_user.path_join("Solo Negative (Bally 1994) v1.0.vpx"), "fixture"),
+		"fix187: the negative file is planted", failures)
+	var f187_scanner: LibraryScanner = LibraryScanner.new()
+	var f187_folders: Array[String] = [f187_root.path_join("tables")]
+	f187_scanner.scan(f187_folders, f187_db)
+	var f187_shadow_game: GameEntry = f187_scanner.game_by_id("bzDWLumS")
+	_expect(f187_shadow_game != null, "fix187: The Shadow's game is in the scan", failures)
+	var f187_shadow: TableBuild = null
+	if f187_shadow_game != null:
+		f187_shadow = f187_shadow_game.build_by_path(f187_root.path_join("tables").path_join("The Shadow (Bally 1994) VPW Mod v1.0.vpx"))
+	_expect(f187_shadow != null and f187_shadow.matched_db and f187_shadow.table_file_id == "m7ZygXzkG3",
+		"fix187: 'The Shadow (Bally 1994) VPW Mod v1.0' build-matches the VPW Mod record (m7ZygXzkG3), not the LED Mod that merely spells its version exactly", failures)
+	_expect(f187_shadow != null and f187_shadow.match_tier == "slug",
+		"fix187: the Shadow claim stands at the slug tier, where the slug road singled the record out", failures)
+	var f187_twin_game: GameEntry = f187_scanner.game_by_id("fix187twin")
+	var f187_twin: TableBuild = null
+	if f187_twin_game != null:
+		f187_twin = f187_twin_game.build_by_path(f187_root.path_join("tables").path_join("Twin Spires (Bally 1994) v1.0.vpx"))
+	_expect(f187_twin != null and f187_twin.matched_db and f187_twin.table_file_id == "f187-x",
+		"fix187: the ladder prefers the slug road's singled-out claimant over an earlier record with an equivalent version", failures)
+	var f187_neg_game: GameEntry = f187_scanner.game_by_id("fix187neg")
+	var f187_neg: TableBuild = null
+	if f187_neg_game != null:
+		f187_neg = f187_neg_game.build_by_path(f187_root.path_join("tables").path_join("Solo Negative (Bally 1994) v1.0.vpx"))
+	_expect(f187_neg != null and not f187_neg.matched_db,
+		"fix187: a file stating 1.0 against a 1.0.1-only game is game-matched and build-unmatched - equivalence never invents a build", failures)
 	_expect(WovpChallenge.format_score(24531070.0) == "24,531,070" and WovpChallenge.format_score(750200.0) == "750,200"
 		and WovpChallenge.format_score(0.0) == "0",
 		"wovp: scores print grouped, the way pinball prints them", failures)

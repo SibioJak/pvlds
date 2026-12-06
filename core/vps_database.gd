@@ -426,6 +426,63 @@ static func _normalize_epoch(v: int) -> int:
 	return v
 
 
+## FIX187 (Part A): the ONE version-equivalence law every
+## version comparison in the library matcher routes through.
+## Two version strings name the same build when they are the
+## same version written with different trailing precision:
+## a plain dotted-numeric version's components are compared
+## numerically after dropping trailing ZERO components, so
+## "1.0" == "1.0.0" and "2" == "2.0.0" — while a non-zero
+## component is a real component and is never dropped:
+## "1.0" != "1.0.1" and "1.0" != "1.00.1" (the "00" is a
+## stated 0 in the SECOND place; the ".1" after it is real).
+## A version that is not plain dotted-numeric at all (a
+## suffix or separator form like "1.52-2.6") is never
+## normalised: it compares exact-string only, so a suffixed
+## form can never be equated to a plain one by arithmetic.
+## Both sides are trimmed first; the empty string is a
+## version only of itself (callers treat "" as "no version
+## stated" and never ask this helper to claim a build).
+static func versions_equivalent(a: String, b: String) -> bool:
+	var sa: String = a.strip_edges()
+	var sb: String = b.strip_edges()
+	if sa == sb:
+		return true
+	var pa: PackedStringArray = _dotted_components(sa)
+	var pb: PackedStringArray = _dotted_components(sb)
+	if pa.is_empty() or pb.is_empty():
+		return false
+	var na: int = pa.size()
+	while na > 0 and pa[na - 1] == "0":
+		na -= 1
+	var nb: int = pb.size()
+	while nb > 0 and pb[nb - 1] == "0":
+		nb -= 1
+	if na != nb:
+		return false
+	for i: int in range(na):
+		if pa[i] != pb[i]:
+			return false
+	return true
+
+
+## The components of a plain dotted-numeric version, each
+## normalised through its integer value ("00" -> "0",
+## "01" -> "1"), or an empty array when the string is not
+## plain dotted-numeric (empty, or any component empty or
+## carrying a non-digit) - the exact-string-only signal for
+## versions_equivalent.
+static func _dotted_components(s: String) -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	if s == "":
+		return out
+	for part: String in s.split("."):
+		if part == "" or not part.is_valid_int():
+			return PackedStringArray()
+		out.append(str(part.to_int()))
+	return out
+
+
 func load_db(path: String) -> bool:
 	loaded = false
 	games_by_id.clear()

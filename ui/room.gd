@@ -1196,9 +1196,27 @@ var _bg_ring: MeshInstance3D = null ## always null since GRADFIX4 removed the or
 ## separate facts, and a watchdog re-issues the render
 ## (bounded) whenever the standing back's face is missing
 ## or the factory's fallback solid.
+## FIX187 negative-control seam (the harness env
+## PVLDS_FIX187_NC, set by Main before any room exists):
+## "noflip" restores the pre-FIX187 Tournament Room - the
+## board door goes inert and no tournament card ever turns,
+## so the FIX187 cycle legs fail by name. Empty in every
+## real run.
+static var debug_fix187_nc: String = ""
 var _flip_idx: int = -1
 var _flip_t: float = 0.0
 var _flip_open: bool = false
+## FIX187 (Part B): the standing flip's stage. In the
+## library a flip has one back and the stage reads 1 while
+## it stands. In the Tournament Room the challenge card's
+## flip is a three-stop cycle: 1 = the condensed board (the
+## standing board_rows set), 2 = the full board
+## (full_board_rows). 0 = no flip standing.
+var _flip_stage: int = 0
+## FIX187: a stage-1 -> stage-2 advance is pending: the
+## turn is walking home and reopens on the full board when
+## it lands (see _update_flip's landing branch).
+var _flip_advance: bool = false
 var _flip_key: String = "" ## the standing back content's key (game/challenge + fetch stamp + player + owned)
 var _flip_tex_key: String = "" ## the key the flipped card's APPLIED back texture was rendered for
 var _flip_tex_real: bool = false ## the applied back texture is a real capture, not the fallback solid
@@ -1543,6 +1561,7 @@ var _joy_prev_a: bool = false
 var _joy_prev_b: bool = false
 var _joy_prev_y: bool = false ## Y edge tracking: open the focused card's info (see _process)
 var _joy_prev_x: bool = false ## X edge tracking: favorite the focused card (see _process)
+var _joy_prev_start: bool = false ## FIX187: START (MENU) edge tracking: cycle the focused tournament card's board faces (see _process)
 var _joy_prev_lb: bool = false ## bumper edge tracking: the section slide's page travel (see _process)
 var _joy_prev_rb: bool = false
 var _joy_prev_lt: bool = false ## trigger edge tracking (GRADFIX10 item 4): the axis reads "down" past TRIGGER_PRESS_THRESHOLD; a wall-anchor step fires only on the crossing, and the trigger must fall back below the threshold before another can fire (see _process)
@@ -5524,7 +5543,7 @@ func _build_status_line() -> void:
 	_controls_label.outline_size = 5
 	_controls_label.outline_modulate = Color(0.0, 0.0, 0.0, 0.9)
 	_controls_label.modulate = Color(0.78, 0.83, 0.92)
-	_controls_label.text = "A - PLAY · X - MY SUBMISSIONS"
+	_controls_label.text = "A - PLAY · X - MY SUBMISSIONS · MENU - TOP 10" ## FIX187: the line names every tournie command - MENU (the pad's START) cycles the focused card's board faces
 	_controls_label.visible = false
 	add_child(_controls_label)
 
@@ -9756,9 +9775,9 @@ func _flip_disabled() -> bool:
 ## snaps any other card's turn shut first - one back shows
 ## at a time, and the snap is instant so the new turn owns
 ## the stage.
-func _toggle_flip(idx: int) -> void:
-	if _tournament:
-		return ## belt and braces (GRADFIX7 item 2): no flip in the Tournament Room, from any caller
+func _toggle_flip(idx: int, via_board_door: bool = false) -> void:
+	if _tournament and not via_board_door:
+		return ## GRADFIX7 item 2, as amended by FIX187: no flip in the Tournament Room from any caller but the board door (cycle_card_board) - the refusal every other caller meets is unchanged
 	if idx < 0 or idx >= _panels.size():
 		return
 	var q: ClickableQuad = _panels[idx]
@@ -9767,12 +9786,24 @@ func _toggle_flip(idx: int) -> void:
 	if _flip_nodes(idx).is_empty():
 		return ## no back to turn to (the Tournament state row wears a board face already)
 	if _flip_idx == idx:
+		if _tournament and _flip_open and _flip_stage == 1:
+			# FIX187 (Part B): the cycle advances - the turn
+			# walks home and reopens on the FULL board (the
+			# landing branch of _update_flip performs the
+			# reopen under the new stage's key).
+			_flip_stage = 2
+			_flip_advance = true
+			_flip_open = false
+			return
+		_flip_advance = false
 		_flip_open = not _flip_open
 	else:
 		if _flip_idx >= 0:
 			_snap_flip_shut()
 		_flip_idx = idx
 		_flip_open = true
+		_flip_stage = 1
+		_flip_advance = false
 		_flip_key = _card_back_key(idx)
 		_flip_tex_key = ""
 		_flip_tex_real = false
@@ -9804,6 +9835,8 @@ func _snap_flip_shut() -> void:
 	_flip_idx = -1
 	_flip_t = 0.0
 	_flip_open = false
+	_flip_stage = 0
+	_flip_advance = false
 	_flip_key = ""
 	_flip_tex_key = ""
 	_flip_tex_real = false
@@ -9815,6 +9848,18 @@ func _snap_flip_shut() -> void:
 ## the boards' fetch stamp and the player, so a boards
 ## refresh re-renders the back under its standing key.
 func _card_back_key(idx: int) -> String:
+	if _tournament:
+		# FIX187 (Part B): a tournament challenge card's back
+		# is its board - the key is the standing board's own
+		# key (content + fetch stamp + player + pairing), so
+		# a boards refresh re-renders a standing back like it
+		# re-renders the board beside the card, plus the
+		# flip's stage: the condensed and full faces are
+		# different content and never share a key.
+		var bkey: String = _tournament_board_key(idx)
+		if bkey == "":
+			return ""
+		return bkey + "|flip" + str(_flip_stage)
 	var game: GameEntry = _visible_games[idx]
 	var ch2: WovpChallenge = null
 	for cv: Variant in _wovp_challenges:
@@ -9826,13 +9871,18 @@ func _card_back_key(idx: int) -> String:
 		+ "|" + str(_wovp_fetched_at) + "|" + _wovp_user_id + "|pmh" + str(_pinemhi_stamp)
 
 
-## The spec a panel's back renders: the Tournament board
-## for a challenge card in the Tournament Room; in the
-## library, PINEMHI1's PINemHi back (RoomSpecs.
-## pinemhi_back_spec - the game's Personal scores, or the
-## honest empty state) - the Spec Sheet wing survives
-## only behind the oldgrid NC seam. With the book's dressing retired: the spine key goes
-## (a card's back joins nothing). Through GRADFIX12 the
+## The spec a panel's back renders: in the Tournament Room,
+## a challenge card's board - the condensed set at flip
+## stage 1, the FULL board at stage 2 (FIX187 restored the
+## tournament flip through the board door; through
+## GRADFIX7..FIX186 this function was never called in the
+## Tournament Room and the sentence below described only
+## the library). In the library, PINEMHI1's PINemHi back
+## (RoomSpecs.pinemhi_back_spec - the game's Personal
+## scores, or the honest empty state) - the Spec Sheet
+## wing survives only behind the oldgrid NC seam. With
+## the book's dressing retired: the spine key goes (a
+## card's back joins nothing). Through GRADFIX12 the
 ## footer plinth the wing waived was restored here, because
 ## the back carried its own Launch button where the board's
 ## always sat - and the composition centred over the area
@@ -9846,6 +9896,32 @@ func _card_back_key(idx: int) -> String:
 ## a standing board (ink_centre) - it centres on the card's
 ## full extent. Only the plinth NC restores the footer.
 func _card_back_spec(idx: int) -> Dictionary:
+	if _tournament and idx >= 0 and idx < _tournament_rows.size():
+		# FIX187 (Part B): the tournament challenge card's
+		# back is its board, dressed by the same call the
+		# standing board beside the card is rendered from -
+		# the condensed spec at stage 1, the full-board spec
+		# at stage 2 - then seated as a card back (no spine,
+		# the flip's own footer/ink law, as the library back
+		# below).
+		var trow: Dictionary = _tournament_rows[idx] as Dictionary
+		var tch: WovpChallenge = trow.get("challenge") as WovpChallenge
+		if tch != null and str(trow.get("kind", "")) == "challenge":
+			var tnow: int = int(Time.get_unix_time_from_system())
+			var tbest: Dictionary = _pinemhi_bests.get(PinemhiScores.challenge_key(tch.table_name), {}) as Dictionary
+			var tspec: Dictionary
+			if _flip_stage >= 2:
+				tspec = RoomSpecs.tournament_full_board_spec(
+					tch, bool(trow.get("owned", false)), _wovp_user_id, tnow,
+					bool(trow.get("build_owned", false)), tbest)
+			else:
+				tspec = RoomSpecs.tournament_board_spec(
+					tch, bool(trow.get("owned", false)), _wovp_user_id, tnow,
+					bool(trow.get("build_owned", false)), tbest)
+			tspec["spine_side"] = ""
+			tspec["footer_px"] = RoomSpecs.BOARD_FOOTER_PX if _plinth_nc() else 0
+			tspec["ink_centre"] = not _plinth_nc()
+			return tspec
 	var game: GameEntry = _visible_games[idx]
 	var now_unix: int = int(Time.get_unix_time_from_system())
 	var ch2: WovpChallenge = null
@@ -10113,13 +10189,33 @@ func _update_flip(delta: float) -> void:
 			if is_back != was_back:
 				_apply_flip_side(_flip_idx, is_back)
 	if _flip_t == 0.0 and not _flip_open:
-		# The turn is home: clear the standing state (the
-		# pivot already rests at 0 and the front stands).
-		_flip_idx = -1
-		_flip_key = ""
-		_flip_tex_key = ""
-		_flip_tex_real = false
-		_flip_render_key = ""
+		if _flip_advance and _tournament and _centre_index == _flip_idx and _mode == "wall" \
+				and not _placard_up and not _decl_up and not _setup_panel_up and _launching_game_id == "":
+			# FIX187 (Part B): the advance lands - reopen on
+			# the full board under the stage-2 key instead of
+			# clearing. Any closing condition standing (the
+			# centre moved, the room left the wall) vetoes the
+			# reopen and the flip simply closes, like any
+			# other.
+			_flip_advance = false
+			_flip_open = true
+			_flip_key = _card_back_key(_flip_idx)
+			_flip_tex_key = ""
+			_flip_tex_real = false
+			_flip_render_key = ""
+			_flip_retry_key = ""
+			_flip_retries = 0
+			_refresh_card_back()
+		else:
+			# The turn is home: clear the standing state (the
+			# pivot already rests at 0 and the front stands).
+			_flip_idx = -1
+			_flip_stage = 0
+			_flip_advance = false
+			_flip_key = ""
+			_flip_tex_key = ""
+			_flip_tex_real = false
+			_flip_render_key = ""
 	elif _flip_open:
 		_heal_card_back()
 
@@ -10141,6 +10237,13 @@ func flip_state() -> Dictionary:
 		"texture_key": _flip_tex_key,
 		"texture_real": _flip_tex_real,
 		"centre_index": _centre_index,
+		# FIX187: the cycle's stage (0 = no flip standing,
+		# 1 = front turned to the first back - the library's
+		# PINemHi back, or the tournament condensed board -
+		# 2 = the tournament full board) and the standing
+		# back's kind, for the harness's cycle legs.
+		"stage": _flip_stage if _flip_idx >= 0 else 0,
+		"board_kind": "" if _flip_idx < 0 else ("full" if _tournament and _flip_stage >= 2 else ("condensed" if _tournament else "pinemhi")),
 	}
 	if _flip_idx >= 0 and _flip_idx < _panels.size():
 		var q: ClickableQuad = _panels[_flip_idx]
@@ -12205,6 +12308,37 @@ func _open_submit_for_focused() -> void:
 	show_submit_panel(ch, bool(row.get("owned", false)), bool(row.get("build_owned", false)))
 
 
+## FIX187 (Part B): the board door - the pad's MENU/START
+## button (keyboard: F) in the Tournament Room. One press
+## cycles the focused challenge card: front -> condensed
+## board -> full board (top 10 + his neighbourhood) ->
+## front, through the standing flip machinery. The guards
+## are _open_submit_for_focused's own (the wall stands, no
+## panel up, a challenge row focused - state and PINemHi
+## weekly rows carry no board and refuse). GRADFIX7's
+## standing board beside the card is untouched, and the
+## submit panel keeps its own input (Y) - this door is the
+## ONLY caller _toggle_flip accepts in the Tournament
+## Room. Under the noflip NC the door is inert: the
+## pre-FIX187 room, where no tournament card ever turned.
+func cycle_card_board() -> void:
+	if debug_fix187_nc == "noflip":
+		return
+	if not _tournament or _mode != "wall" or _placard_up or _decl_up or _setup_panel_up or _submit_panel_up:
+		return
+	if _focused == null or _launching_game_id != "":
+		return
+	var idx: int = _panels.find(_focused)
+	if idx < 0 or idx >= _tournament_rows.size():
+		return
+	var row: Dictionary = _tournament_rows[idx] as Dictionary
+	if str(row.get("kind", "")) != "challenge":
+		return
+	if row["challenge"] as WovpChallenge == null:
+		return
+	_toggle_flip(idx, true)
+
+
 func show_submit_panel(ch: WovpChallenge, owned: bool, build_owned: bool) -> void:
 	_rb_stop() ## a fresh panel owes no old read-back
 	_submit_challenge = ch
@@ -14073,6 +14207,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_info_focused_card() ## keyboard parity with the pad's Y (see _process)
 			KEY_X:
 				_x_press() ## keyboard parity with the pad's X (see _process)
+			KEY_F:
+				cycle_card_board() ## FIX187: keyboard parity with the pad's START (MENU) - the tournament board door
 			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
 				_a_press() ## keyboard parity with the pad's A (see _process)
 			KEY_ESCAPE:
@@ -14592,6 +14728,18 @@ func _process(delta: float) -> void:
 	if x_now and not _joy_prev_x and not deaf:
 		_x_press() ## CHECKLIST: X's door - favourite in the library, the submissions panel in the Tournament Room
 	_joy_prev_x = x_now
+	# START (the pad's MENU button): FIX187's board door -
+	# cycle the focused tournament challenge card through
+	# its board faces (front -> condensed board -> full
+	# board -> front). Same discipline as Y and X: edge
+	# only, the prev-state update runs even while deaf; the
+	# gating (Tournament Room only, wall standing, a
+	# challenge row focused, the noflip NC) lives in
+	# cycle_card_board. In the library the button is inert.
+	var start_now: bool = Input.is_joy_button_pressed(0, JOY_BUTTON_START)
+	if start_now and not _joy_prev_start and not deaf:
+		cycle_card_board()
+	_joy_prev_start = start_now
 	# Bumpers (LB/RB): the unified travel grammar's step
 	# (GRADFIX14 item 3): wall focus = page travel, the
 	# section slide (Chris's banked note, 2026-10-23; his

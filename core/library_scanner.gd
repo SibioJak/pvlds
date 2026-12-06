@@ -373,11 +373,11 @@ func _match_build(b: TableBuild, db: VpsDatabase) -> void:
 							var tfv: Variant = cd2.get("table_file", {})
 							if tfv is Dictionary:
 								only_tf = tfv
-				if not only_tf.is_empty() and (version_guess == "" or version_guess == str(only_tf.get("version", ""))):
+				if not only_tf.is_empty() and (version_guess == "" or _versions_match(version_guess, str(only_tf.get("version", "")))):
 					_apply_table_file(b, slug_game_id, only_tf)
 					b.match_tier = "slug"
 					return
-				_finish_game_match(b, db, slug_game_id, "slug", version_guess)
+				_finish_game_match(b, db, slug_game_id, "slug", version_guess, _slug_prefer_id(claimants, version_guess))
 				return
 			# The sole claimant positively disagrees with the
 			# file's own stated maker/year: the slug road does
@@ -428,20 +428,63 @@ func _match_build(b: TableBuild, db: VpsDatabase) -> void:
 	b.version = version_guess
 
 
+## FIX187 (Part A2): the build the slug road singled out, if
+## it singled one out - the ladder prefers it over any other
+## version-equivalent record in the game. Two shapes single
+## a build out: exactly one claimant file, or several
+## claimants in the one game of which exactly one's version
+## is equivalent to the file's stated version. Anything else
+## (no claimant, several equivalent claimants) singles
+## nothing out and the ladder's db order decides, as before.
+static func _slug_prefer_id(claimants: Array, version_guess: String) -> String:
+	var ids: Array[String] = []
+	var equiv_ids: Array[String] = []
+	for item: Variant in claimants:
+		if item is Dictionary:
+			var cd: Dictionary = item
+			var tfv: Variant = cd.get("table_file", {})
+			if tfv is Dictionary:
+				var tf: Dictionary = tfv
+				var tid: String = str(tf.get("id", ""))
+				if tid != "":
+					ids.append(tid)
+					if version_guess != "" and _versions_match(version_guess, str(tf.get("version", ""))):
+						equiv_ids.append(tid)
+	if ids.size() == 1:
+		return ids[0]
+	if equiv_ids.size() == 1:
+		return equiv_ids[0]
+	return ""
+
+
 ## The within-game ladder once a tier has identified the game:
 ## build by stated version token; when the file states no version
 ## and the db knows a single VPX build of the game, that build;
 ## otherwise the game is known and the build stays local - a
 ## stated version that matches nothing is NEVER relabeled as a
-## db build.
-func _finish_game_match(b: TableBuild, db: VpsDatabase, game_id: String, tier: String, version_guess: String) -> TableBuild:
+## db build. FIX187: the version test is _versions_match
+## (equivalence, not exact strings), and a build the slug
+## road singled out (prefer_tf_id) is preferred over any
+## other version-equivalent record - never over a
+## contradiction: a preferred build whose version is not
+## equivalent to the stated one is passed over like any
+## other non-match.
+func _finish_game_match(b: TableBuild, db: VpsDatabase, game_id: String, tier: String, version_guess: String, prefer_tf_id: String = "") -> TableBuild:
 	b.game_key = game_id
 	b.match_tier = tier
 	if version_guess != "":
+		if prefer_tf_id != "":
+			for item0: Variant in db.vpx_table_files_of(game_id):
+				if item0 is Dictionary:
+					var tf0: Dictionary = item0
+					if str(tf0.get("id", "")) == prefer_tf_id \
+							and _versions_match(version_guess, str(tf0.get("version", ""))):
+						_apply_table_file(b, game_id, tf0)
+						return b
 		for item: Variant in db.vpx_table_files_of(game_id):
 			if item is Dictionary:
 				var tf: Dictionary = item
-				if str(tf.get("version", "")) == version_guess:
+				if _versions_match(version_guess, str(tf.get("version", ""))):
 					_apply_table_file(b, game_id, tf)
 					return b
 	else:
@@ -471,6 +514,23 @@ static func _identity_nc() -> String:
 ## Production runs with the env unset.
 static func _fix125_nc() -> String:
 	return OS.get_environment("PVLDS_FIX125_NC")
+
+
+static func _fix187_nc() -> String:
+	return OS.get_environment("PVLDS_FIX187_NC")
+
+
+## FIX187 (Part A): the matcher's one version test. Two
+## stated versions name the same build under
+## VpsDatabase.versions_equivalent (trailing precision is
+## not a different build: "1.0" is "1.0.0"). The NC seam
+## (PVLDS_FIX187_NC=exactver) restores the pre-FIX187
+## exact-string comparison at every site that routes
+## through here, so the FIX187 legs fail by name.
+static func _versions_match(stated: String, recorded: String) -> bool:
+	if _fix187_nc() == "exactver":
+		return stated == recorded
+	return VpsDatabase.versions_equivalent(stated, recorded)
 
 
 ## FIX125 (the Spider-Man class): the ROM witness. The
@@ -792,7 +852,7 @@ func _suggest_candidates(file_name: String, db: VpsDatabase) -> Array:
 		for item: Variant in builds:
 			if item is Dictionary:
 				var tf: Dictionary = item
-				if version_guess != "" and str(tf.get("version", "")) == version_guess:
+				if version_guess != "" and _versions_match(version_guess, str(tf.get("version", ""))):
 					ordered.append(tf)
 				else:
 					rest.append(tf)
@@ -866,7 +926,7 @@ func _suggest_candidate_games(file_name: String, db: VpsDatabase) -> Array:
 		var corr: bool = false
 		if version_guess != "":
 			for item: Variant in db.vpx_table_files_of(gid):
-				if item is Dictionary and str((item as Dictionary).get("version", "")) == version_guess:
+				if item is Dictionary and _versions_match(version_guess, str((item as Dictionary).get("version", ""))):
 					corr = true
 					break
 		if not corr and meta_maker != "" and meta_maker == str(gd.get("manufacturer", "")).to_lower():
@@ -988,7 +1048,7 @@ func _suggest_describe(cand_name: String, game_id: String, db: VpsDatabase, prob
 		for item: Variant in db.vpx_table_files_of(game_id):
 			if item is Dictionary:
 				var tf: Dictionary = item
-				if cand_version != "" and str(tf.get("version", "")) == cand_version:
+				if cand_version != "" and _versions_match(cand_version, str(tf.get("version", ""))):
 					build_matched = true
 					version = cand_version
 					has_shot = str(tf.get("imgUrl", "")) != ""

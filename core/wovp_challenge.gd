@@ -204,6 +204,72 @@ func board_rows(user_id: String) -> Array:
 	return out
 
 
+## FIX187 (Part B1): how many rows the full board's head
+## shows - the top 10, always whole (the brief's law: the
+## top 10 never trims; what gives under pressure is the
+## neighbourhood below, never the 10).
+const FULL_BOARD_SPAN: int = 10
+
+
+## The FULL board's entry set, in board order - the third
+## face of the tournament card's flip (board_rows above is
+## the condensed set and is untouched). Same entry shapes
+## as board_rows. The set: the top FULL_BOARD_SPAN rows in
+## board order, with the cutoff divider entry where the
+## standing divider law (cutoff_position/cutoff_label)
+## puts it inside the shown range; when his row stands
+## below the shown rows, a plain divider (no label - it is
+## a gap marker, not a line) and then his neighbourhood:
+## positions his-2 .. his+2, clamped to the board and
+## never repeating a shown row, his row marked. When he
+## has no row, the standing no-score note appends. A board
+## of FULL_BOARD_SPAN or fewer rows returns every row -
+## the same set board_rows returns there. (His standing is
+## judged by whether his row was SHOWN, not by the raw
+## position number: a board carrying the league's #0
+## no-score placeholder row shifts positions by one, and
+## the face's promise is that he can always find himself.)
+## neighbourhood_span is the face's relief valve (the
+## brief's legibility ladder): 2 is the full set; a face
+## that cannot hold it asks for 1, then 0 (his row alone)
+## - the top 10 and the dividers never trim.
+func full_board_rows(user_id: String, neighbourhood_span: int = 2) -> Array:
+	var out: Array = []
+	var cut: int = cutoff_position()
+	var mine: WovpScoreRow = his_row(user_id)
+	if rows.size() <= FULL_BOARD_SPAN:
+		for r: WovpScoreRow in rows:
+			out.append({"kind": "score", "row": r, "mine": mine != null and r == mine})
+			if cut > 0 and r.position == cut:
+				out.append({"kind": "divider", "label": cutoff_label()})
+		if mine == null and user_id != "":
+			out.append({"kind": "note", "text": "You have no score on this board yet"})
+		return out
+	var shown: Array[int] = []
+	var count: int = 0
+	for r2: WovpScoreRow in rows:
+		if count >= FULL_BOARD_SPAN:
+			break
+		out.append({"kind": "score", "row": r2, "mine": mine != null and r2 == mine})
+		shown.append(r2.position)
+		count += 1
+		if cut > 0 and r2.position == cut:
+			out.append({"kind": "divider", "label": cutoff_label()})
+	if mine != null and not shown.has(mine.position):
+		out.append({"kind": "divider", "label": ""})
+		var span: int = clampi(neighbourhood_span, 0, 2)
+		for pos: int in range(mine.position - span, mine.position + span + 1):
+			if pos < 1 or shown.has(pos):
+				continue
+			var r3: WovpScoreRow = _row_at(pos)
+			if r3 == null:
+				continue
+			out.append({"kind": "score", "row": r3, "mine": r3 == mine})
+	if mine == null and user_id != "":
+		out.append({"kind": "note", "text": "You have no score on this board yet"})
+	return out
+
+
 func _row_at(position: int) -> WovpScoreRow:
 	for r: WovpScoreRow in rows:
 		if r.position == position:

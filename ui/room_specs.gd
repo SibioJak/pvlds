@@ -884,8 +884,71 @@ static func pinemhi_mark_state(game: GameEntry, personal: Dictionary, best: Dict
 	return PINEMHI_MARK_NONE
 
 static func tournament_board_spec(ch: WovpChallenge, owned: bool, user_id: String, now_unix: int, build_owned: bool = true, personal_best: Dictionary = {}) -> Dictionary:
+	return _tournament_board_spec_dressed(ch, ch.board_rows(user_id), owned, now_unix, build_owned, personal_best, false)
+
+
+## FIX187 (Part B): the FULL board's face spec - the third
+## face of the tournament card's flip. Same dressing as the
+## condensed board (one dressing path below), over
+## WovpChallenge.full_board_rows: the top 10, his
+## neighbourhood below a gap divider when he stands outside
+## them. The band names it ("- TOP 10") so the face he is
+## looking at is never ambiguous with the condensed back.
+## The legibility ladder (the brief's gate): the card's
+## back is a 620x1080 face and the full set at the board's
+## standing type sizes can run past it - what gives is the
+## neighbourhood (span 2 -> 1 -> his row alone), then the
+## PINemHi best note; the top 10 and the dividers never
+## trim. The fit is judged by _board_block_height, whose
+## constants are the composer's measured pitches (proof187
+## verifies them against real renders).
+static func tournament_full_board_spec(ch: WovpChallenge, owned: bool, user_id: String, now_unix: int, build_owned: bool = true, personal_best: Dictionary = {}) -> Dictionary:
+	var span: int = 2
+	var best: Dictionary = personal_best
+	while true:
+		var spec: Dictionary = _tournament_board_spec_dressed(ch, ch.full_board_rows(user_id, span), owned, now_unix, build_owned, best, true)
+		if _board_block_height(spec) <= BACK_FACE_PX.y:
+			return spec
+		if span > 0:
+			span -= 1
+		elif not best.is_empty():
+			best = {}
+		else:
+			return spec
+	return {} # never reached - the ladder always returns inside the loop
+
+
+## The height a dressed board spec's block occupies on its
+## face, in pixels - the composer's own arithmetic, measured
+## off real renders (proof187, 2026-12-06): the header
+## (band + title + sub at the board spec's sizes) ends at
+## 199; a score row stands 59 tall (62 for the accent row),
+## a divider 43, a note 42, with 6 px between rows; a chips
+## row adds 48 to the header. Used only by the full-board
+## spec's legibility ladder - the condensed board's window
+## is small by construction and never needs it.
+static func _board_block_height(spec: Dictionary) -> int:
+	var h: int = 199
+	if not (spec.get("chips", []) as Array).is_empty():
+		h += 48
+	var rows: Array = spec.get("rows", []) as Array
+	for i: int in range(rows.size()):
+		var r: Dictionary = rows[i] as Dictionary
+		match str(r.get("kind", "")):
+			"score":
+				h += 62 if bool(r.get("accent", false)) else 59
+			"divider":
+				h += 43
+			"note":
+				h += 48 if int(r.get("size", 0)) > 30 else 42
+		if i > 0:
+			h += 6
+	return h
+
+
+static func _tournament_board_spec_dressed(ch: WovpChallenge, entries: Array, owned: bool, now_unix: int, build_owned: bool, personal_best: Dictionary, full: bool) -> Dictionary:
 	var rows: Array = []
-	for entry: Variant in ch.board_rows(user_id):
+	for entry: Variant in entries:
 		var e: Dictionary = entry
 		match str(e.get("kind", "")):
 			"score":
@@ -907,11 +970,15 @@ static func tournament_board_spec(ch: WovpChallenge, owned: bool, user_id: Strin
 				})
 			"divider":
 				var tone: String = ""
-				match ch.type_code:
-					WovpChallenge.TYPE_SEASON, WovpChallenge.TYPE_EXTRA:
-						tone = "up"
-					WovpChallenge.TYPE_TOURNAMENT, WovpChallenge.TYPE_KO_BATTLE_ROYALE:
-						tone = "down"
+				# FIX187: an unlabelled divider is the full
+				# board's gap marker, not a line - it wears no
+				# tone, so it never reads as promotion or cut.
+				if str(e.get("label", "")) != "":
+					match ch.type_code:
+						WovpChallenge.TYPE_SEASON, WovpChallenge.TYPE_EXTRA:
+							tone = "up"
+						WovpChallenge.TYPE_TOURNAMENT, WovpChallenge.TYPE_KO_BATTLE_ROYALE:
+							tone = "down"
 				rows.append({"kind": "divider", "text": str(e.get("label", "")), "size": 28, "tone": tone})
 			"note":
 				rows.append({"kind": "note", "text": str(e.get("text", "")), "size": 34})
@@ -952,7 +1019,8 @@ static func tournament_board_spec(ch: WovpChallenge, owned: bool, user_id: Strin
 		"kind": "board",
 		"bg": CARD_BG,
 		"band": challenge_type_color(ch.type_code),
-		"band_text": "%s - %s" % [ch.type_label(), ch.name],
+		"band_text": "%s - %s%s" % [ch.type_label(), ch.name, " - TOP 10" if full else ""],
+		"full_board": full,
 		"band_size": 28,
 		"title": title,
 		"title_size": 46,
