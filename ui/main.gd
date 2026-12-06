@@ -1660,6 +1660,13 @@ func _ready() -> void:
 	var fix185_nc: String = OS.get_environment("PVLDS_FIX185_NC")
 	if fix185_nc != "":
 		WovpClient.debug_fix185_nc = fix185_nc
+	# The FIX186 negative control (harness env
+	# PVLDS_FIX186_NC): set in the same breath -
+	# "condensed" restores the pre-FIX186 board window
+	# for every board.
+	var fix186_nc: String = OS.get_environment("PVLDS_FIX186_NC")
+	if fix186_nc != "":
+		WovpChallenge.debug_fix186_nc = fix186_nc
 	var submit2_nc: String = OS.get_environment("PVLDS_SUBMIT2_NC")
 	if submit2_nc != "":
 		WovpClient.debug_submit2_nc = submit2_nc
@@ -34386,6 +34393,12 @@ func _run_core_test() -> void:
 	var fix185_nc: String = OS.get_environment("PVLDS_FIX185_NC")
 	if fix185_nc != "":
 		WovpClient.debug_fix185_nc = fix185_nc
+	# FIX186 NC: the core legs exercise board_rows
+	# directly - read the env here too, so
+	# PVLDS_FIX186_NC=condensed bites in this suite.
+	var fix186_nc: String = OS.get_environment("PVLDS_FIX186_NC")
+	if fix186_nc != "":
+		WovpChallenge.debug_fix186_nc = fix186_nc
 	var failures: Array[String] = []
 	var dummy_tables: String = ProjectSettings.globalize_path("res://dummy_data/tables")
 	var db: VpsDatabase = VpsDatabase.new()
@@ -36975,6 +36988,60 @@ func _run_core_test() -> void:
 			if str(ed4.get("kind", "")) == "note":
 				ghost_has_note = true
 		_expect(ghost_has_note, "wovp: a board he has no score on says so, plainly", failures)
+		# FIX186: short boards (FULL_BOARD_MAX or fewer)
+		# show EVERYONE - the condensed window above
+		# collapsed onto itself when he led a short board
+		# (The Shadow's 6-row season board showed his name
+		# alone in the field). Boards are built in code
+		# here so the row counts are exact; the sequence
+		# reader is the standing legs' shape. Under
+		# PVLDS_FIX186_NC=condensed the window returns for
+		# every board and legs 1/2/3/5/6 fail by name;
+		# leg 4 (the long board) holds.
+		var f186_uid: String = "fix186-him"
+		var f186_make: Callable = func(type_code: String, n: int, his_pos: int) -> WovpChallenge:
+			var c: WovpChallenge = WovpChallenge.new()
+			c.type_code = type_code
+			for i: int in range(1, n + 1):
+				var r: WovpScoreRow = WovpScoreRow.new()
+				r.position = i
+				r.score = float((n + 1 - i) * 1000000)
+				r.participant_name = "Player %d" % i
+				r.user_id = f186_uid if i == his_pos else "fix186-other-%d" % i
+				c.rows.append(r)
+			return c
+		var f186_seq: Callable = func(board: Array) -> Array:
+			var seq: Array = []
+			for e: Variant in board:
+				var ed: Dictionary = e
+				seq.append(str(ed.get("kind", "")) + ":" + str((ed.get("row") as WovpScoreRow).position if ed.get("row") is WovpScoreRow else 0))
+			return seq
+		var f186_mines: Callable = func(board: Array) -> int:
+			var n: int = 0
+			for e: Variant in board:
+				if bool((e as Dictionary).get("mine", false)):
+					n += 1
+			return n
+		var f186_b1: Array = (f186_make.call("season", 6, 1) as WovpChallenge).board_rows(f186_uid)
+		_expect(f186_seq.call(f186_b1) == ["score:1", "score:2", "score:3", "score:4", "score:5", "score:6"],
+			"fix186: a 6-row season board he leads shows all six rows in order, no divider", failures)
+		var f186_b2: Array = (f186_make.call("season", 6, 4) as WovpChallenge).board_rows(f186_uid)
+		_expect(f186_seq.call(f186_b2) == ["score:1", "score:2", "score:3", "score:4", "score:5", "score:6"]
+			and f186_mines.call(f186_b2) == 1
+			and bool((f186_b2[3] as Dictionary).get("mine", false)),
+			"fix186: a 6-row season board shows all six with his #4 row marked, once", failures)
+		var f186_b3: Array = (f186_make.call("season", 8, 3) as WovpChallenge).board_rows(f186_uid)
+		_expect(f186_seq.call(f186_b3) == ["score:1", "score:2", "score:3", "score:4", "score:5", "score:6", "score:7", "score:8", "divider:0"],
+			"fix186: an 8-row season board shows all eight with the promotion divider after #8", failures)
+		var f186_b4: Array = (f186_make.call("season", 12, 6) as WovpChallenge).board_rows(f186_uid)
+		_expect(f186_seq.call(f186_b4) == ["score:1", "score:6", "score:8", "divider:0", "score:9"],
+			"fix186: a 12-row season board keeps the condensed window exactly (leader, him, both sides of the line)", failures)
+		var f186_b5: Array = (f186_make.call("season", 6, 0) as WovpChallenge).board_rows(f186_uid)
+		_expect(f186_seq.call(f186_b5) == ["score:1", "score:2", "score:3", "score:4", "score:5", "score:6", "note:0"],
+			"fix186: a 6-row board he has no score on shows all six plus the no-score note", failures)
+		var f186_b6: Array = (f186_make.call("ko_battle_royale", 6, 2) as WovpChallenge).board_rows(f186_uid)
+		_expect(f186_seq.call(f186_b6) == ["score:1", "score:2", "score:3", "score:4", "score:5", "score:6"],
+			"fix186: a 6-row KO Battle Royale board shows all six, no divider (a royale this short cuts nobody)", failures)
 	_expect(WovpChallenge.format_score(24531070.0) == "24,531,070" and WovpChallenge.format_score(750200.0) == "750,200"
 		and WovpChallenge.format_score(0.0) == "0",
 		"wovp: scores print grouped, the way pinball prints them", failures)

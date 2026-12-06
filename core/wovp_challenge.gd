@@ -90,6 +90,23 @@ func his_row(user_id: String) -> WovpScoreRow:
 ## Production never sets this.
 static var debug_submit_no_warn: bool = false
 
+## FIX186 negative-control seam (harness env
+## PVLDS_FIX186_NC=condensed, set by Main before anything
+## renders): restores the condensed window for EVERY
+## board, so the fix186 legs fail by name. Production
+## never sets this.
+static var debug_fix186_nc: String = ""
+
+## FIX186: the largest board the face shows whole. At
+## PROMOTION_LINE or fewer the season family has no
+## line of its own to glance at yet, and the condensed
+## window (leader / line / his row) collapses onto
+## itself - on The Shadow's 6-row board, where he IS
+## the leader, it showed his name alone and read as
+## broken. Short boards show everyone (Chris's ruling,
+## 2026-12-06).
+const FULL_BOARD_MAX: int = 8
+
 
 ## The desk submit section's standing warning (the SUBMIT
 ## round): the league accepts only a HIGHER score than the
@@ -138,17 +155,32 @@ func cutoff_label() -> String:
 	return ""
 
 
-## The rows the wall's board face shows, in board order:
-## the leader, the rows around the cutoff line (the last
-## row above it and the first below), and his row wherever
-## it stands - each once, with the divider entry where the
-## line falls. Entry shapes:
+## The rows the wall's board face shows, in board order.
+## Above FULL_BOARD_MAX: the condensed window - the
+## leader, the rows around the cutoff line (the last
+## row above it and the first below), and his row
+## wherever it stands - each once, with the divider
+## entry where the line falls. At FULL_BOARD_MAX or
+## fewer (FIX186): EVERY row in board order, the
+## divider still falling where the cutoff falls (in
+## range that is a season/extra board of exactly 8,
+## its line under #8; a royale this short has none).
+## Entry shapes:
 ##   {"kind": "score", "row": WovpScoreRow, "mine": bool}
 ##   {"kind": "divider", "label": String}
 ##   {"kind": "note", "text": String} - he has no score yet
 func board_rows(user_id: String) -> Array:
 	var out: Array = []
 	var cut: int = cutoff_position()
+	var mine: WovpScoreRow = his_row(user_id)
+	if rows.size() <= FULL_BOARD_MAX and debug_fix186_nc != "condensed":
+		for r: WovpScoreRow in rows:
+			out.append({"kind": "score", "row": r, "mine": mine != null and r == mine})
+			if cut > 0 and r.position == cut:
+				out.append({"kind": "divider", "label": cutoff_label()})
+		if mine == null and user_id != "":
+			out.append({"kind": "note", "text": "You have no score on this board yet"})
+		return out
 	var want: Array[int] = []
 	if not rows.is_empty():
 		want.append(1)
@@ -157,7 +189,6 @@ func board_rows(user_id: String) -> Array:
 			want.append(cut)
 		if cut + 1 <= rows.size() and not want.has(cut + 1):
 			want.append(cut + 1)
-	var mine: WovpScoreRow = his_row(user_id)
 	if mine != null and not want.has(mine.position):
 		want.append(mine.position)
 	want.sort()
