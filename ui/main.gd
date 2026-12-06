@@ -232,6 +232,7 @@ var _wovp_fetched_at: int = 0 ## when the standing boards landed (0 = never this
 var _wovp_fetch_seq: int = 0 ## SUBMITPANEL: bumped on EVERY challenges fetch completion (ok or not) and pushed to the room with the boards - how the submit panel's read-back tells a fresh fetch from a re-push of the same boards (fetched_at is second-granular and cannot)
 var _wovp_boards_live: bool = false ## the standing boards came from a fetch this session
 var _wovp_fetch_error: String = "" ## the last fetch's failure in words, while it stands
+var _wovp_skipped: Array = [] ## FIX185: the last successful fetch's skip notes (the client's last_skipped, copied at the handler) - the room states the count, the log carries the words; a clean fetch empties it
 # PINemHi weekly boards (PINEMHI2, Part A): Main owns the
 # weekly client and the standing contests the room's
 # weekly panels render - the same ownership shape as the
@@ -1652,6 +1653,13 @@ func _ready() -> void:
 	if submit_nc != "":
 		WovpClient.debug_submit_nc = submit_nc
 		WovpChallenge.debug_submit_no_warn = submit_nc == "nowarn"
+	# The FIX185 negative control (harness env
+	# PVLDS_FIX185_NC): set in the same breath, before
+	# the client exists - "failall" restores the
+	# pre-FIX185 all-or-nothing parse.
+	var fix185_nc: String = OS.get_environment("PVLDS_FIX185_NC")
+	if fix185_nc != "":
+		WovpClient.debug_fix185_nc = fix185_nc
 	var submit2_nc: String = OS.get_environment("PVLDS_SUBMIT2_NC")
 	if submit2_nc != "":
 		WovpClient.debug_submit2_nc = submit2_nc
@@ -2597,6 +2605,7 @@ func _push_wovp_data() -> void:
 		"fetch_seq": _wovp_fetch_seq, ## SUBMITPANEL: the read-back's fetch clock (see _wovp_fetch_seq)
 		"live": _wovp_boards_live,
 		"fetch_error": _wovp_fetch_error,
+		"skipped_count": _wovp_skipped.size(), ## FIX185: the skip note's count (see _wovp_skipped)
 		"shots_folder": _config.screenshots_folder if _config != null else "", ## ROOMSUBMIT: the submit panel's photo shelf rides the same push
 		"shot_urls": shot_urls, ## FIX124: the unowned cards' shot URLs as row data (see above)
 	})
@@ -3062,6 +3071,10 @@ func _on_wovp_validation_finished(ok: bool, message: String, user_id: String, di
 				_wovp_client.fetch_challenges(_config.wovp_api_key)
 			else:
 				_wovp_fetch_error = message
+				# FIX185: this road ends a fetch too - its
+				# failure is printed like any other, so the
+				# log alone can say why no boards landed.
+				print("PVLDS WOVP: refresh failed - %s" % message)
 				_push_wovp_data()
 		"room":
 			if _room != null:
@@ -3083,11 +3096,22 @@ func _on_wovp_challenges_finished(ok: bool, message: String, challenges: Array, 
 		_wovp_fetched_at = int(Time.get_unix_time_from_system())
 		_wovp_boards_live = true
 		_wovp_fetch_error = ""
+		# FIX185: the skip law's notes - the log carries
+		# every one (the room states only the count), so a
+		# board the league mangled is diagnosable from
+		# godot.log alone. A clean fetch empties the list
+		# and the room's note clears with it.
+		_wovp_skipped = _wovp_client.last_skipped.duplicate()
+		for note: Variant in _wovp_skipped:
+			print("PVLDS WOVP: skipped %s" % str(note))
 		WovpClient.save_cache(raw_body, _wovp_user_id, _wovp_user_name, _wovp_fetched_at, _wovp_key_hash())
 	else:
 		# The last good boards stand, with their stamp - the
 		# failure rides the banner, never a silent freeze.
+		# FIX185: the failure is printed too - before this
+		# round its words stood in no log at all.
 		_wovp_fetch_error = message
+		print("PVLDS WOVP: refresh failed - %s" % message)
 	_push_wovp_data()
 
 
@@ -34355,6 +34379,13 @@ func _run_bootstrap_smoke(path: String) -> void:
 
 func _run_core_test() -> void:
 	print("PVLDS core test (UI-free)")
+	# FIX185 NC: the core legs exercise the WoVP parse
+	# directly, long before the boot path that wires the
+	# seam for the client - read the env here too, so
+	# PVLDS_FIX185_NC=failall bites in this suite.
+	var fix185_nc: String = OS.get_environment("PVLDS_FIX185_NC")
+	if fix185_nc != "":
+		WovpClient.debug_fix185_nc = fix185_nc
 	var failures: Array[String] = []
 	var dummy_tables: String = ProjectSettings.globalize_path("res://dummy_data/tables")
 	var db: VpsDatabase = VpsDatabase.new()
@@ -36947,29 +36978,67 @@ func _run_core_test() -> void:
 	_expect(WovpChallenge.format_score(24531070.0) == "24,531,070" and WovpChallenge.format_score(750200.0) == "750,200"
 		and WovpChallenge.format_score(0.0) == "0",
 		"wovp: scores print grouped, the way pinball prints them", failures)
-	# Fail-closed mutations of the fixture (built in code -
-	# the fixture file itself stays DTO-shaped).
+	# Mutations of the fixture (built in code - the
+	# fixture file itself stays DTO-shaped). FIX185
+	# rewrote this block's law: one unreadable entry no
+	# longer fails the batch - it is skipped, noted, and
+	# the rest stand (these legs fail by name under
+	# PVLDS_FIX185_NC=failall). The batch still fails
+	# when the envelope is unreadable or EVERY entry is.
 	var wovp_mut: Variant = JSON.parse_string(wovp_search_text)
 	if wovp_mut is Dictionary:
 		var mut_items: Array = (wovp_mut as Dictionary)["items"]
 		(mut_items[0] as Dictionary).erase("endDateUTC")
-		_expect(not bool(WovpClient.parse_challenges(JSON.stringify(wovp_mut)).get("ok", true)),
-			"wovp: a challenge with no end date fails closed", failures)
+		var nodate_parsed: Dictionary = WovpClient.parse_challenges(JSON.stringify(wovp_mut))
+		_expect(bool(nodate_parsed.get("ok", false)) and (nodate_parsed.get("challenges", []) as Array).size() == 4
+			and (nodate_parsed.get("skipped", []) as Array).size() == 1
+			and str((nodate_parsed.get("skipped", []) as Array)[0]).contains("fixture-ch-season-main-w3"),
+			"fix185: a challenge with no end date is skipped, the other boards stand, and the skip names it", failures)
 		wovp_mut = JSON.parse_string(wovp_search_text)
 		mut_items = (wovp_mut as Dictionary)["items"]
-		(mut_items[0] as Dictionary)["challengeTypeCode"] = "playoffs"
-		_expect(not bool(WovpClient.parse_challenges(JSON.stringify(wovp_mut)).get("ok", true)),
-			"wovp: an unknown challenge type fails closed", failures)
+		(mut_items[1] as Dictionary)["challengeTypeCode"] = "playoffs"
+		var unk_parsed: Dictionary = WovpClient.parse_challenges(JSON.stringify(wovp_mut))
+		_expect(bool(unk_parsed.get("ok", false)) and (unk_parsed.get("challenges", []) as Array).size() == 4
+			and (unk_parsed.get("skipped", []) as Array).size() == 1
+			and str((unk_parsed.get("skipped", []) as Array)[0]).contains("playoffs"),
+			"fix185: an unknown challenge type is skipped, the good boards stand, and the skip names the type ('playoffs')", failures)
 		wovp_mut = JSON.parse_string(wovp_search_text)
 		mut_items = (wovp_mut as Dictionary)["items"]
 		(((mut_items[0] as Dictionary)["scoreBoard"] as Dictionary)["items"][0] as Dictionary)["values"].erase("Score")
-		_expect(not bool(WovpClient.parse_challenges(JSON.stringify(wovp_mut)).get("ok", true)),
-			"wovp: a scoreboard row with no score fails closed", failures)
+		var noscore_parsed: Dictionary = WovpClient.parse_challenges(JSON.stringify(wovp_mut))
+		var noscore_ch: WovpChallenge = (noscore_parsed.get("challenges", []) as Array)[0] as WovpChallenge if bool(noscore_parsed.get("ok", false)) and not (noscore_parsed.get("challenges", []) as Array).is_empty() else null
+		_expect(bool(noscore_parsed.get("ok", false)) and (noscore_parsed.get("challenges", []) as Array).size() == 5
+			and noscore_ch != null and noscore_ch.rows.size() == 11
+			and (noscore_parsed.get("skipped", []) as Array).size() == 1
+			and str((noscore_parsed.get("skipped", []) as Array)[0]).contains("fixture-ch-season-main-w3"),
+			"fix185: a scoreboard row with no score is dropped, its board stands with the surviving rows, and the skip names the board", failures)
 		wovp_mut = JSON.parse_string(wovp_search_text)
 		mut_items = (wovp_mut as Dictionary)["items"]
 		(((mut_items[0] as Dictionary)["scoreBoard"] as Dictionary)["items"][0] as Dictionary)["values"].erase("UserId")
-		_expect(not bool(WovpClient.parse_challenges(JSON.stringify(wovp_mut)).get("ok", true)),
-			"wovp: a scoreboard row naming no player fails closed", failures)
+		var nouser_parsed: Dictionary = WovpClient.parse_challenges(JSON.stringify(wovp_mut))
+		var nouser_ch: WovpChallenge = (nouser_parsed.get("challenges", []) as Array)[0] as WovpChallenge if bool(nouser_parsed.get("ok", false)) and not (nouser_parsed.get("challenges", []) as Array).is_empty() else null
+		_expect(bool(nouser_parsed.get("ok", false)) and (nouser_parsed.get("challenges", []) as Array).size() == 5
+			and nouser_ch != null and nouser_ch.rows.size() == 11
+			and (nouser_parsed.get("skipped", []) as Array).size() == 1,
+			"fix185: a scoreboard row naming no player is dropped, its board stands with the surviving rows, and the skip is noted", failures)
+		wovp_mut = JSON.parse_string(wovp_search_text)
+		mut_items = (wovp_mut as Dictionary)["items"]
+		for it: Variant in mut_items:
+			(it as Dictionary)["challengeTypeCode"] = "playoffs"
+		var allbad_parsed: Dictionary = WovpClient.parse_challenges(JSON.stringify(wovp_mut))
+		_expect(not bool(allbad_parsed.get("ok", true))
+			and str(allbad_parsed.get("error", "")).contains("playoffs")
+			and str(allbad_parsed.get("error", "")).contains("fixture-ch-season-main-w3"),
+			"fix185: when every challenge is unreadable the batch still fails, with the first failure's words", failures)
+		wovp_mut = JSON.parse_string(wovp_search_text)
+		mut_items = (wovp_mut as Dictionary)["items"]
+		(mut_items[2] as Dictionary)["challengeTypeCode"] = "ko_battle_royale"
+		var ko_parsed: Dictionary = WovpClient.parse_challenges(JSON.stringify(wovp_mut))
+		var ko_ch: WovpChallenge = (ko_parsed.get("challenges", []) as Array)[2] as WovpChallenge if bool(ko_parsed.get("ok", false)) and (ko_parsed.get("challenges", []) as Array).size() == 5 else null
+		_expect(bool(ko_parsed.get("ok", false)) and ko_ch != null and ko_ch.type_code == "ko_battle_royale"
+			and ko_ch.type_label() == "KO BATTLE ROYALE" and ko_ch.cutoff_position() == 4
+			and RoomSpecs.challenge_type_color("ko_battle_royale") == RoomSpecs.challenge_type_color("tournament"),
+			"fix185: the KO Battle Royale kind parses and wears the royale's treatment (label, cut line, band colour)", failures)
 		wovp_mut = JSON.parse_string(wovp_search_text)
 		(wovp_mut as Dictionary).erase("items")
 		_expect(not bool(WovpClient.parse_challenges(JSON.stringify(wovp_mut)).get("ok", true)),
@@ -36988,6 +37057,26 @@ func _run_core_test() -> void:
 			"wovp: script match keywords parse as carried", failures)
 	_expect(not bool(WovpClient.parse_challenges(wovp_search_text.left(200)).get("ok", true)),
 		"wovp: a truncated response fails closed", failures)
+	# FIX185: the tournament warning line - the reason
+	# on a failure, the count on a fetch that skipped,
+	# neither on a clean fetch. A bare RoomView carries
+	# the state; the line reads only member vars.
+	var warn_room: RoomView = RoomView.new()
+	warn_room._wovp_has_key = true
+	warn_room._wovp_challenges = [WovpChallenge.new()]
+	warn_room._wovp_fetched_at = 1
+	warn_room._wovp_live = true
+	warn_room._wovp_fetch_error = "WoVP answered with an error (HTTP 500)."
+	_expect(warn_room._tournament_warning_line() == "Tournament Room - refresh failed, showing the last good boards: WoVP answered with an error (HTTP 500).",
+		"fix185: the warning line carries the refresh failure's reason, verbatim", failures)
+	warn_room._wovp_fetch_error = ""
+	warn_room._wovp_skipped_count = 2
+	_expect(warn_room._tournament_warning_line() == "Tournament Room - 2 challenge(s) could not be read and were skipped",
+		"fix185: the warning line states the skip count after a fetch that skipped", failures)
+	warn_room._wovp_skipped_count = 0
+	_expect(warn_room._tournament_warning_line() == "",
+		"fix185: a clean fetch leaves the warning line empty", failures)
+	warn_room.free()
 	# The league's dates: strict ISO-8601 with offsets.
 	var wovp_instant: int = Time.get_unix_time_from_datetime_dict({"year": 2026, "month": 10, "day": 25, "hour": 19, "minute": 0, "second": 0})
 	_expect(WovpClient.parse_iso8601("2026-10-25T19:00:00Z") == wovp_instant

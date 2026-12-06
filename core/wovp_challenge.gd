@@ -17,7 +17,15 @@ const TYPE_SEASON: String = "season"
 const TYPE_EXTRA: String = "extra"
 const TYPE_TOURNAMENT: String = "tournament"
 const TYPE_MONTHLY: String = "monthly_contracts"
-const KNOWN_TYPES: Array[String] = [TYPE_SEASON, TYPE_EXTRA, TYPE_TOURNAMENT, TYPE_MONTHLY]
+## FIX185: the league's site lists a KO Battle Royale
+## kind this week (its markup names the class
+## ko_battle_royale) where the old Battle Royale stood.
+## This constant bets the site's name IS the wire code;
+## if the bet is wrong, the FIX185 skip law still saves
+## the boards and the skip note prints the true code
+## verbatim in the field for a follow-up to teach.
+const TYPE_KO_BATTLE_ROYALE: String = "ko_battle_royale"
+const KNOWN_TYPES: Array[String] = [TYPE_SEASON, TYPE_EXTRA, TYPE_TOURNAMENT, TYPE_MONTHLY, TYPE_KO_BATTLE_ROYALE]
 
 ## Battle Royale (rules §2): the bottom 10 are cut each
 ## round - the cut line sits under the last survivor.
@@ -54,6 +62,8 @@ func type_label() -> String:
 			return "SEASON - EXTRA"
 		TYPE_TOURNAMENT:
 			return "BATTLE ROYALE"
+		TYPE_KO_BATTLE_ROYALE:
+			return "KO BATTLE ROYALE"
 		TYPE_MONTHLY:
 			return "MONTHLY CONTRACT"
 	return "CHALLENGE"
@@ -107,7 +117,7 @@ func posted_note(user_id: String) -> String:
 ## - Monthly Contracts: completion-based, no line.
 func cutoff_position() -> int:
 	match type_code:
-		TYPE_TOURNAMENT:
+		TYPE_TOURNAMENT, TYPE_KO_BATTLE_ROYALE:
 			if rows.size() > BATTLE_ROYALE_CUT:
 				return rows.size() - BATTLE_ROYALE_CUT
 			return 0
@@ -121,7 +131,7 @@ func cutoff_position() -> int:
 ## The divider's honest label for this challenge's line.
 func cutoff_label() -> String:
 	match type_code:
-		TYPE_TOURNAMENT:
+		TYPE_TOURNAMENT, TYPE_KO_BATTLE_ROYALE:
 			return "CUT LINE - the %d below are out" % BATTLE_ROYALE_CUT
 		TYPE_SEASON, TYPE_EXTRA:
 			return "PROMOTION LINE - top %d move up" % PROMOTION_LINE

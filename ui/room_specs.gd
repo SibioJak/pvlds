@@ -163,8 +163,8 @@ static func challenge_type_color(type_code: String) -> Color:
 			return Color(0.15, 0.30, 0.55) # steel blue
 		WovpChallenge.TYPE_EXTRA:
 			return Color(0.38, 0.22, 0.55) # violet
-		WovpChallenge.TYPE_TOURNAMENT:
-			return Color(0.55, 0.16, 0.13) # royale red
+		WovpChallenge.TYPE_TOURNAMENT, WovpChallenge.TYPE_KO_BATTLE_ROYALE:
+			return Color(0.55, 0.16, 0.13) # royale red (FIX185: the KO kind wears the royale's colour - same board treatment)
 		WovpChallenge.TYPE_MONTHLY:
 			return Color(0.08, 0.38, 0.33) # contract teal
 	return Color(0.25, 0.25, 0.38)
@@ -910,7 +910,7 @@ static func tournament_board_spec(ch: WovpChallenge, owned: bool, user_id: Strin
 				match ch.type_code:
 					WovpChallenge.TYPE_SEASON, WovpChallenge.TYPE_EXTRA:
 						tone = "up"
-					WovpChallenge.TYPE_TOURNAMENT:
+					WovpChallenge.TYPE_TOURNAMENT, WovpChallenge.TYPE_KO_BATTLE_ROYALE:
 						tone = "down"
 				rows.append({"kind": "divider", "text": str(e.get("label", "")), "size": 28, "tone": tone})
 			"note":

@@ -1480,6 +1480,7 @@ var _wovp_shot_urls: Dictionary = {} ## FIX124: challenge_id -> the db shot URL 
 var _wovp_fetched_at: int = 0 ## unix time the standing boards landed (0 = never)
 var _wovp_live: bool = false ## the standing boards came from a fetch this session (false = the disk cache's)
 var _wovp_fetch_error: String = "" ## the last fetch's failure, in words, when it failed - the wall says so rather than dressing stale boards as live
+var _wovp_skipped_count: int = 0 ## FIX185: how many challenges/rows the last successful fetch's skip law left out - the warning line states the count; the reasons ride Main's log lines
 var _pinemhi2_contests: Array = [] ## PINEMHI2 (Part A): the PINemHi weekly contests (Array of contest Dictionaries from PinemhiWeeklyClient), live or from the disk cache - pushed by Main (set_pinemhi_weekly)
 var _pinemhi2_fetched_at: int = 0 ## unix time the standing weekly boards landed (0 = never)
 var _pinemhi2_live: bool = false ## the standing weekly boards came from a fetch this session (false = the disk cache's)
@@ -2888,6 +2889,7 @@ func set_wovp_data(d: Dictionary) -> void:
 	_wovp_fetched_at = int(d.get("fetched_at", 0))
 	_wovp_live = bool(d.get("live", false))
 	_wovp_fetch_error = str(d.get("fetch_error", ""))
+	_wovp_skipped_count = int(d.get("skipped_count", 0))
 	_wovp_fetch_seq = int(d.get("fetch_seq", 0))
 	# FIX124: the per-challenge shot URLs ride the same
 	# push, stored BEFORE the recompute below rebuilds
@@ -3303,7 +3305,12 @@ func _tournament_warning_line() -> String:
 			return "Tournament Room - fetching..."
 		return "Tournament Room - no live challenges right now"
 	if _wovp_fetch_error != "":
-		return "Tournament Room - refresh failed, showing the last good boards"
+		# FIX185: the reason rides the line, verbatim -
+		# before this round the failure's words stood
+		# nowhere the player could read them.
+		return "Tournament Room - refresh failed, showing the last good boards: " + _wovp_fetch_error
+	if _wovp_skipped_count > 0:
+		return "Tournament Room - %d challenge(s) could not be read and were skipped" % _wovp_skipped_count
 	if not _wovp_live:
 		return "Tournament Room - saved boards, not yet refreshed"
 	return ""
@@ -3324,7 +3331,9 @@ func _tournament_banner_line() -> String:
 	if _wovp_fetched_at > 0:
 		line += " - updated " + WovpTime.format_stamp(_wovp_fetched_at)
 	if _wovp_fetch_error != "":
-		line += " - refresh failed, showing the last good boards"
+		line += " - refresh failed, showing the last good boards: " + _wovp_fetch_error
+	elif _wovp_skipped_count > 0:
+		line += " - %d challenge(s) could not be read and were skipped" % _wovp_skipped_count
 	elif not _wovp_live:
 		line += " - saved boards, not yet refreshed"
 	return line

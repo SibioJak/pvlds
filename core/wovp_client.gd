@@ -102,6 +102,22 @@ static var debug_submit_nc: String = ""
 ## wire-law leg fails by name. Production never sets this.
 static var debug_submit2_nc: String = ""
 
+## Negative-control seam for the FIX185 round (harness
+## env PVLDS_FIX185_NC, set by Main before any request):
+## "failall" restores the pre-FIX185 all-or-nothing
+## parse - the first unreadable challenge or scoreboard
+## row fails the whole batch - so the round's skip legs
+## fail by name. Production never sets this.
+static var debug_fix185_nc: String = ""
+
+## FIX185: the most recent search's skip notes (the
+## failure words of every challenge / row the skip law
+## left out), stashed here for Main to read in its
+## challenges_finished handler - the signal's wire shape
+## stays the standing four arguments. [] when the last
+## search skipped nothing or failed outright.
+var last_skipped: Array = []
+
 var _http: HTTPRequest
 var _busy: bool = false
 var _pending_kind: String = "" ## "validate" | "search" | "submit_photo" | "submit"
@@ -516,8 +532,10 @@ func _on_request_completed(result: int, response_code: int, _headers: PackedStri
 	else:
 		var c: Dictionary = parse_challenges(text)
 		if bool(c.get("ok", false)):
+			last_skipped = (c.get("skipped", []) as Array).duplicate()
 			challenges_finished.emit(true, "", c.get("challenges", []), text)
 		else:
+			last_skipped = []
 			challenges_finished.emit(false, str(c.get("error", "WoVP's answer could not be read.")), [], "")
 
 
@@ -600,11 +618,22 @@ static func parse_validation(text: String) -> Dictionary:
 
 
 ## Parse a challenges/search response body into typed
-## challenges. Fails closed (whole payload, stated reason)
-## on: unreadable JSON, no items list, a challenge that is
-## not an object, a missing/unknown type, a missing or
-## unparseable end date, a missing table identity, or a
-## scoreboard row without a position, score, or player id.
+## challenges. FIX185 (skip, don't kill): a challenge
+## that fails a _parse_challenge rule - not an object,
+## a missing/unknown type, a missing or unparseable
+## end date, a missing table identity - is SKIPPED,
+## its failure words collected into the result's
+## "skipped" list, and the rest of the batch stands.
+## The batch fails only when the envelope itself is
+## unreadable (not a Dictionary, no items list) or
+## EVERY challenge failed - an all-bad answer is an
+## unreadable answer, and it fails with the first
+## failure's words. (Before FIX185 the first failure
+## killed the whole batch: the 2026-12-06 field
+## failure, where one unreadable entry in the new
+## week's answer froze every board at the previous
+## night's fetch. PVLDS_FIX185_NC=failall restores
+## that law for the harness.)
 static func parse_challenges(text: String) -> Dictionary:
 	var parsed: Variant = JSON.parse_string(text)
 	if not (parsed is Dictionary):
@@ -614,16 +643,32 @@ static func parse_challenges(text: String) -> Dictionary:
 	if not (items is Array):
 		return _fail("WoVP's answer carried no challenge list.")
 	var out: Array = []
+	var skipped: Array = []
 	var arr: Array = items
 	for i: int in range(arr.size()):
-		var one: Dictionary = _parse_challenge(arr[i], i)
+		var row_skips: Array = []
+		var one: Dictionary = _parse_challenge(arr[i], i, row_skips)
 		if not bool(one.get("ok", false)):
-			return one
+			if debug_fix185_nc == "failall":
+				return one
+			skipped.append(str(one.get("error", "WoVP's answer could not be read.")))
+			continue
+		for note: Variant in row_skips:
+			skipped.append(str(note))
 		out.append(one["challenge"])
-	return {"ok": true, "challenges": out}
+	if out.is_empty() and not skipped.is_empty():
+		return _fail(str(skipped[0]))
+	return {"ok": true, "challenges": out, "skipped": skipped}
 
 
-static func _parse_challenge(raw: Variant, idx: int) -> Dictionary:
+## One challenge. FIX185: row_skips is the caller's
+## out-list for scoreboard rows this challenge drops -
+## a row that fails _parse_row is noted there (its own
+## words, which name this challenge's id) and dropped,
+## and the challenge stands with its surviving rows,
+## even none. Under PVLDS_FIX185_NC=failall the first
+## bad row fails the challenge, as before.
+static func _parse_challenge(raw: Variant, idx: int, row_skips: Array = []) -> Dictionary:
 	if not (raw is Dictionary):
 		return _fail("Challenge %d in WoVP's answer was not an object." % (idx + 1))
 	var d: Dictionary = _ci(raw)
@@ -679,7 +724,10 @@ static func _parse_challenge(raw: Variant, idx: int) -> Dictionary:
 			for j: int in range(rows_arr.size()):
 				var row_parsed: Dictionary = _parse_row(rows_arr[j], challenge.challenge_id, j)
 				if not bool(row_parsed.get("ok", false)):
-					return row_parsed
+					if debug_fix185_nc == "failall":
+						return row_parsed
+					row_skips.append(str(row_parsed.get("error", "WoVP's answer could not be read.")))
+					continue
 				challenge.rows.append(row_parsed["row"])
 	challenge.rows.sort_custom(func(a: WovpScoreRow, b: WovpScoreRow) -> bool: return a.position < b.position)
 	return {"ok": true, "challenge": challenge}
