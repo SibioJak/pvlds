@@ -211,9 +211,10 @@ func board_rows(user_id: String) -> Array:
 const FULL_BOARD_SPAN: int = 10
 
 
-## The FULL board's entry set, in board order - the third
-## face of the tournament card's flip (board_rows above is
-## the condensed set and is untouched). Same entry shapes
+## The FULL board's entry set, in board order - the back
+## face of the tournament card's flip (FIX188: its only
+## board stop; board_rows above is the condensed set and
+## is untouched). Same entry shapes
 ## as board_rows. The set: the top FULL_BOARD_SPAN rows in
 ## board order, with the cutoff divider entry where the
 ## standing divider law (cutoff_position/cutoff_label)

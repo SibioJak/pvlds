@@ -887,8 +887,10 @@ static func tournament_board_spec(ch: WovpChallenge, owned: bool, user_id: Strin
 	return _tournament_board_spec_dressed(ch, ch.board_rows(user_id), owned, now_unix, build_owned, personal_best, false)
 
 
-## FIX187 (Part B): the FULL board's face spec - the third
-## face of the tournament card's flip. Same dressing as the
+## FIX187 (Part B): the FULL board's face spec - the back
+## face of the tournament card's flip (FIX188: the flip's
+## only board stop; through FIX187 it was the third face).
+## Same dressing as the
 ## condensed board (one dressing path below), over
 ## WovpChallenge.full_board_rows: the top 10, his
 ## neighbourhood below a gap divider when he stands outside

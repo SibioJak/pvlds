@@ -1203,19 +1203,31 @@ var _bg_ring: MeshInstance3D = null ## always null since GRADFIX4 removed the or
 ## so the FIX187 cycle legs fail by name. Empty in every
 ## real run.
 static var debug_fix187_nc: String = ""
+## FIX188 negative-control seam (the harness env
+## PVLDS_FIX188_NC, set by Main in the same breath):
+## "threestop" restores the FIX187 three-stop cycle
+## (front -> condensed board -> full board -> front), so
+## the FIX188 cycle legs fail by name. Empty in every
+## real run.
+static var debug_fix188_nc: String = ""
 var _flip_idx: int = -1
 var _flip_t: float = 0.0
 var _flip_open: bool = false
 ## FIX187 (Part B): the standing flip's stage. In the
 ## library a flip has one back and the stage reads 1 while
 ## it stands. In the Tournament Room the challenge card's
-## flip is a three-stop cycle: 1 = the condensed board (the
+## flip opens on its board: 1 = the condensed board (the
 ## standing board_rows set), 2 = the full board
-## (full_board_rows). 0 = no flip standing.
+## (full_board_rows). 0 = no flip standing. FIX188: the
+## cycle is TWO stops - the flip opens at stage 2 (the
+## condensed board already stands beside the card, so a
+## first stop there showed him nothing new); stage 1
+## survives only behind the threestop NC.
 var _flip_stage: int = 0
 ## FIX187: a stage-1 -> stage-2 advance is pending: the
 ## turn is walking home and reopens on the full board when
-## it lands (see _update_flip's landing branch).
+## it lands (see _update_flip's landing branch). Only the
+## threestop NC (FIX188) ever sets it now.
 var _flip_advance: bool = false
 var _flip_key: String = "" ## the standing back content's key (game/challenge + fetch stamp + player + owned)
 var _flip_tex_key: String = "" ## the key the flipped card's APPLIED back texture was rendered for
@@ -9786,11 +9798,12 @@ func _toggle_flip(idx: int, via_board_door: bool = false) -> void:
 	if _flip_nodes(idx).is_empty():
 		return ## no back to turn to (the Tournament state row wears a board face already)
 	if _flip_idx == idx:
-		if _tournament and _flip_open and _flip_stage == 1:
-			# FIX187 (Part B): the cycle advances - the turn
-			# walks home and reopens on the FULL board (the
-			# landing branch of _update_flip performs the
-			# reopen under the new stage's key).
+		if _tournament and _flip_open and _flip_stage == 1 and debug_fix188_nc == "threestop":
+			# FIX187 (Part B), behind the FIX188 NC only: the
+			# three-stop cycle's advance - the turn walks home
+			# and reopens on the FULL board (the landing
+			# branch of _update_flip performs the reopen under
+			# the new stage's key).
 			_flip_stage = 2
 			_flip_advance = true
 			_flip_open = false
@@ -9802,7 +9815,12 @@ func _toggle_flip(idx: int, via_board_door: bool = false) -> void:
 			_snap_flip_shut()
 		_flip_idx = idx
 		_flip_open = true
-		_flip_stage = 1
+		# FIX188: a tournament flip opens on the FULL board
+		# (stage 2) - the condensed board already stands
+		# beside the card, so it is no longer a stop. The
+		# library's one back is stage 1, as always; the
+		# threestop NC restores the tournament stage-1 open.
+		_flip_stage = 2 if (_tournament and debug_fix188_nc != "threestop") else 1
 		_flip_advance = false
 		_flip_key = _card_back_key(idx)
 		_flip_tex_key = ""
@@ -9855,7 +9873,9 @@ func _card_back_key(idx: int) -> String:
 		# a boards refresh re-renders a standing back like it
 		# re-renders the board beside the card, plus the
 		# flip's stage: the condensed and full faces are
-		# different content and never share a key.
+		# different content and never share a key. (FIX188:
+		# the standing stage is 2; stage 1 keys occur only
+		# under the threestop NC.)
 		var bkey: String = _tournament_board_key(idx)
 		if bkey == "":
 			return ""
@@ -9874,8 +9894,9 @@ func _card_back_key(idx: int) -> String:
 ## The spec a panel's back renders: in the Tournament Room,
 ## a challenge card's board - the condensed set at flip
 ## stage 1, the FULL board at stage 2 (FIX187 restored the
-## tournament flip through the board door; through
-## GRADFIX7..FIX186 this function was never called in the
+## tournament flip through the board door; FIX188 made
+## stage 2 the standing stop, stage 1 the threestop NC's;
+## through GRADFIX7..FIX186 this function was never called in the
 ## Tournament Room and the sentence below described only
 ## the library). In the library, PINEMHI1's PINemHi back
 ## (RoomSpecs.pinemhi_back_spec - the game's Personal
@@ -9900,10 +9921,11 @@ func _card_back_spec(idx: int) -> Dictionary:
 		# FIX187 (Part B): the tournament challenge card's
 		# back is its board, dressed by the same call the
 		# standing board beside the card is rendered from -
-		# the condensed spec at stage 1, the full-board spec
-		# at stage 2 - then seated as a card back (no spine,
-		# the flip's own footer/ink law, as the library back
-		# below).
+		# the condensed spec at stage 1 (the threestop NC's
+		# first stop), the full-board spec at stage 2 (the
+		# standing stop since FIX188) - then seated as a
+		# card back (no spine, the flip's own footer/ink
+		# law, as the library back below).
 		var trow: Dictionary = _tournament_rows[idx] as Dictionary
 		var tch: WovpChallenge = trow.get("challenge") as WovpChallenge
 		if tch != null and str(trow.get("kind", "")) == "challenge":
@@ -10193,7 +10215,10 @@ func _update_flip(delta: float) -> void:
 				and not _placard_up and not _decl_up and not _setup_panel_up and _launching_game_id == "":
 			# FIX187 (Part B): the advance lands - reopen on
 			# the full board under the stage-2 key instead of
-			# clearing. Any closing condition standing (the
+			# clearing. (FIX188: reached only under the
+			# threestop NC - the standing cycle opens at
+			# stage 2 and never sets the advance.) Any
+			# closing condition standing (the
 			# centre moved, the room left the wall) vetoes the
 			# reopen and the flip simply closes, like any
 			# other.
@@ -10239,9 +10264,11 @@ func flip_state() -> Dictionary:
 		"centre_index": _centre_index,
 		# FIX187: the cycle's stage (0 = no flip standing,
 		# 1 = front turned to the first back - the library's
-		# PINemHi back, or the tournament condensed board -
-		# 2 = the tournament full board) and the standing
-		# back's kind, for the harness's cycle legs.
+		# PINemHi back, or, under FIX188's threestop NC, the
+		# tournament condensed board - 2 = the tournament
+		# full board, the cycle's standing back since
+		# FIX188) and the standing back's kind, for the
+		# harness's cycle legs.
 		"stage": _flip_stage if _flip_idx >= 0 else 0,
 		"board_kind": "" if _flip_idx < 0 else ("full" if _tournament and _flip_stage >= 2 else ("condensed" if _tournament else "pinemhi")),
 	}
@@ -12310,9 +12337,12 @@ func _open_submit_for_focused() -> void:
 
 ## FIX187 (Part B): the board door - the pad's MENU/START
 ## button (keyboard: F) in the Tournament Room. One press
-## cycles the focused challenge card: front -> condensed
-## board -> full board (top 10 + his neighbourhood) ->
-## front, through the standing flip machinery. The guards
+## cycles the focused challenge card: front -> full board
+## (top 10 + his neighbourhood) -> front, through the
+## standing flip machinery (FIX188: the condensed stop
+## left the cycle - that board already stands beside the
+## card; the threestop NC restores it as the first stop).
+## The guards
 ## are _open_submit_for_focused's own (the wall stands, no
 ## panel up, a challenge row focused - state and PINemHi
 ## weekly rows carry no board and refuse). GRADFIX7's
@@ -14730,8 +14760,9 @@ func _process(delta: float) -> void:
 	_joy_prev_x = x_now
 	# START (the pad's MENU button): FIX187's board door -
 	# cycle the focused tournament challenge card through
-	# its board faces (front -> condensed board -> full
-	# board -> front). Same discipline as Y and X: edge
+	# its board faces (front -> full board -> front since
+	# FIX188; the threestop NC restores the condensed
+	# middle stop). Same discipline as Y and X: edge
 	# only, the prev-state update runs even while deaf; the
 	# gating (Tournament Room only, wall standing, a
 	# challenge row focused, the noflip NC) lives in

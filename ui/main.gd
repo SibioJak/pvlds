@@ -322,8 +322,8 @@ var _artdark_shot_url: String = "" ## FIX124 artdark mode: the db shot URL the u
 var _artdark_pushed_msec: int = 0 ## FIX124 artdark mode: when the current phase's push landed (the settle clock the shot-survival legs judge after)
 var _artdark_match_judged: bool = false ## FIX124 artdark mode: the match legs run once, on the first standing rows
 var _tournament_pairing_stage: int = 0 ## full mode phase 13 (the standing-pair proof): step out, verify, step back, verify
-var _tournament_rendered_flip: int = 0 ## full mode phase 3: 0 seat the season card, 1 centre + Y-inert judge, 2 judged on its standing board, 3-6 the FIX187 board-door cycle (condensed back, full back, home)
-var _tournament_fix187_spec1_rows: int = -1 ## FIX187 cycle legs: the condensed back's dressed row count, recorded at stage 4 for the stage-5 comparison
+var _tournament_rendered_flip: int = 0 ## full mode phase 3: 0 seat the season card, 1 centre + Y-inert judge, 2 judged on its standing board, 3-6 the board-door cycle (FIX187: condensed back, full back, home; FIX188: stages 3-5 - full back at the first press, home at the second; stage 6 unused)
+var _tournament_fix187_spec1_rows: int = -1 ## FIX187 cycle legs: the condensed spec's dressed row count, read at stage 3 for the full spec's note-delta comparison (FIX188: read off-stage - no condensed back ever stands)
 var _tournament_fix187_condensed: int = -1 ## FIX187 cycle legs: the challenge's condensed entry count (board_rows)
 var _tournament_fix187_full: int = -1 ## FIX187 cycle legs: the challenge's full entry count (full_board_rows)
 var _tournament_entry_msec: int = 0 ## GRADFIX6 item 3: first-entry stamps - when the rail press landed
@@ -1679,6 +1679,14 @@ func _ready() -> void:
 	var fix187_nc: String = OS.get_environment("PVLDS_FIX187_NC")
 	if fix187_nc != "":
 		RoomView.debug_fix187_nc = fix187_nc
+	# The FIX188 negative control (harness env
+	# PVLDS_FIX188_NC): set in the same breath -
+	# "threestop" restores the FIX187 three-stop cycle
+	# (front -> condensed -> full -> front), so the
+	# FIX188 cycle legs fail by name.
+	var fix188_nc: String = OS.get_environment("PVLDS_FIX188_NC")
+	if fix188_nc != "":
+		RoomView.debug_fix188_nc = fix188_nc
 	var submit2_nc: String = OS.get_environment("PVLDS_SUBMIT2_NC")
 	if submit2_nc != "":
 		WovpClient.debug_submit2_nc = submit2_nc
@@ -30118,13 +30126,14 @@ func _drive_tournament_full() -> void:
 					var rseason: WovpChallenge = (rrows[0] as Dictionary).get("challenge") as WovpChallenge if rrows.size() >= 1 else null
 					if rseason != null and str(rentry.get("challenge_id", "")) == rseason.challenge_id \
 							and bool(rentry.get("texture_real", false)):
-						# FIX187: the cycle legs (stages 3-6)
-						# run HERE, while the room still stands
-						# in the Tournament Room on the centred
-						# season card - _tournament_leg_rendered
-						# ends by LEAVING the room, so it is
-						# called at stage 6's end instead, with
-						# the cycle closed and the front standing.
+						# FIX187: the cycle legs (stages 3-5
+						# since FIX188) run HERE, while the
+						# room still stands in the Tournament
+						# Room on the centred season card -
+						# _tournament_leg_rendered ends by
+						# LEAVING the room, so it is called at
+						# stage 5's end instead, with the
+						# cycle closed and the front standing.
 						_tournament_smoke_wait = 0
 						_tournament_rendered_flip = 3
 					elif _tournament_smoke_wait > 900:
@@ -30138,6 +30147,15 @@ func _drive_tournament_full() -> void:
 					# nothing stands turned, then press the
 					# door (cycle_card_board - the MENU/START
 					# input's own function).
+					# FIX188: the cycle is two presses - the
+					# first lands on the FULL board, the
+					# second turns home. The condensed set is
+					# still recorded: the full spec's row
+					# count is judged against it (the note
+					# delta) at stage 4, exactly as FIX187
+					# judged it - only no condensed back ever
+					# stands to be read, so the condensed
+					# spec is dressed directly here.
 					# The guard waits for the season card
 					# standing as itself - a challenge row
 					# centred with its board rendered - the
@@ -30150,53 +30168,40 @@ func _drive_tournament_full() -> void:
 							and bool(_tournament_board_entry(0).get("texture_real", false)):
 						_tournament_fix187_condensed = f187ch.board_rows(_room._wovp_user_id).size()
 						_tournament_fix187_full = f187ch.full_board_rows(_room._wovp_user_id).size()
+						var cspec: Dictionary = RoomSpecs.tournament_board_spec(f187ch, bool((f187rows[0] as Dictionary).get("owned", false)), _room._wovp_user_id, int(Time.get_unix_time_from_system()), bool((f187rows[0] as Dictionary).get("build_owned", false)))
+						_tournament_fix187_spec1_rows = (cspec.get("rows", []) as Array).size()
+						_tournament_expect(not bool(cspec.get("full_board", true)) and _tournament_fix187_spec1_rows >= _tournament_fix187_condensed,
+							"fix188 cycle: the condensed spec still dresses every condensed entry (the side panel's set, unchanged)")
 						_tournament_expect(not bool(_room.flip_state().get("active", true)),
-							"fix187 cycle: no flip stands before the first press")
+							"fix188 cycle: no flip stands before the first press")
 						_room.cycle_card_board()
 						_tournament_rendered_flip = 4
 						_tournament_smoke_wait = 0
 					elif _tournament_smoke_wait > 900:
-						_tournament_fail("fix187 cycle: the season card never re-stood as a challenge card with its board rendered")
+						_tournament_fail("fix188 cycle: the season card never re-stood as a challenge card with its board rendered")
 						_finish_tournament_smoke()
 				4:
 					var fs4: Dictionary = _room.flip_state()
 					if bool(fs4.get("open", false)) and float(fs4.get("t", 0.0)) >= 0.99 and bool(fs4.get("texture_real", false)):
-						_tournament_expect(int(fs4.get("stage", 0)) == 1 and str(fs4.get("board_kind", "")) == "condensed",
-							"fix187 cycle: the first press turns the card to its condensed board (stage 1)")
-						_tournament_expect(str(fs4.get("standing_key", "")).ends_with("|flip1"),
-							"fix187 cycle: the condensed back stands under its stage-1 key")
-						var spec1: Dictionary = _room._card_back_spec(0)
-						_tournament_fix187_spec1_rows = (spec1.get("rows", []) as Array).size()
-						_tournament_expect(not bool(spec1.get("full_board", true)) and _tournament_fix187_spec1_rows >= _tournament_fix187_condensed,
-							"fix187 cycle: the standing back is the condensed spec, dressing every condensed entry")
-						_room.cycle_card_board()
-						_tournament_rendered_flip = 5
-						_tournament_smoke_wait = 0
-					elif _tournament_smoke_wait > 600:
-						_tournament_fail("fix187 cycle: the focused card never turned to its condensed board")
-						_finish_tournament_smoke()
-				5:
-					var fs5: Dictionary = _room.flip_state()
-					if int(fs5.get("stage", 0)) == 2 and bool(fs5.get("open", false)) and float(fs5.get("t", 0.0)) >= 0.99 and bool(fs5.get("texture_real", false)):
-						_tournament_expect(str(fs5.get("board_kind", "")) == "full",
-							"fix187 cycle: the second press advances the back to the full board (stage 2)")
-						_tournament_expect(str(fs5.get("standing_key", "")).ends_with("|flip2"),
-							"fix187 cycle: the full back stands under its stage-2 key")
+						_tournament_expect(int(fs4.get("stage", 0)) == 2 and str(fs4.get("board_kind", "")) == "full",
+							"fix188 cycle: the first press turns the card straight to its full board (stage 2)")
+						_tournament_expect(str(fs4.get("standing_key", "")).ends_with("|flip2"),
+							"fix188 cycle: the full back stands under its stage-2 key")
 						var spec2: Dictionary = _room._card_back_spec(0)
 						var note_delta: int = _tournament_fix187_spec1_rows - _tournament_fix187_condensed
 						_tournament_expect(bool(spec2.get("full_board", false)) and str(spec2.get("band_text", "")).ends_with("TOP 10")
 							and (spec2.get("rows", []) as Array).size() == _tournament_fix187_full + note_delta,
-							"fix187 cycle: the full spec dresses the whole full set (top 10 + neighbourhood) and names itself TOP 10")
+							"fix188 cycle: the full spec dresses the whole full set (top 10 + neighbourhood) and names itself TOP 10")
 						_room.cycle_card_board()
-						_tournament_rendered_flip = 6
+						_tournament_rendered_flip = 5
 						_tournament_smoke_wait = 0
 					elif _tournament_smoke_wait > 600:
-						_tournament_fail("fix187 cycle: the condensed back never advanced to the full board")
+						_tournament_fail("fix188 cycle: the focused card never turned to its full board")
 						_finish_tournament_smoke()
-				6:
+				5:
 					if not bool(_room.flip_state().get("active", true)):
 						_tournament_expect(int(_room.flip_state().get("stage", -1)) == 0,
-							"fix187 cycle: the third press turns the card home - the front stands, the cycle is closed")
+							"fix188 cycle: the second press turns the card home - the front stands, the cycle is closed")
 						# The rendered legs run now, as they
 						# did at stage 2 before FIX187 - their
 						# tail leaves the room for phase 4.
@@ -30204,7 +30209,7 @@ func _drive_tournament_full() -> void:
 						_tournament_smoke_wait = 0
 						_tournament_smoke_phase = 4
 					elif _tournament_smoke_wait > 600:
-						_tournament_fail("fix187 cycle: the full board never turned home")
+						_tournament_fail("fix188 cycle: the full board never turned home")
 						_finish_tournament_smoke()
 		13:
 			# The standing pair (GRADFIX7 item 2 - the
