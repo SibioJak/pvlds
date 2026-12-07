@@ -5555,7 +5555,7 @@ func _build_status_line() -> void:
 	_controls_label.outline_size = 5
 	_controls_label.outline_modulate = Color(0.0, 0.0, 0.0, 0.9)
 	_controls_label.modulate = Color(0.78, 0.83, 0.92)
-	_controls_label.text = "A - PLAY · X - MY SUBMISSIONS · MENU - TOP 10" ## FIX187: the line names every tournie command - MENU (the pad's START) cycles the focused card's board faces
+	_controls_label.text = "A - PLAY · X - MY SUBMISSIONS · START - TOP 10" ## FIX187: the line names every tournie command - MENU (the pad's START) cycles the focused card's board faces
 	_controls_label.visible = false
 	add_child(_controls_label)
 

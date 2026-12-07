@@ -23014,8 +23014,8 @@ func _ro_library_transient_legs() -> void:
 func _ro_tournie_legs() -> void:
 	_ro_expect(_room.status_plate_text() == "Y - SUBMIT A SCORE",
 		"tournie controls line: Y - SUBMIT A SCORE stands on the low plate (got '%s')" % _room.status_plate_text())
-	_ro_expect(_room.status_sub_text() == "A - PLAY · X - MY SUBMISSIONS · MENU - TOP 10",
-		"tournie controls line: A - PLAY · X - MY SUBMISSIONS · MENU - TOP 10 stands under the headline - every tournie command named, FIX187's board door included (got '%s')" % _room.status_sub_text())
+	_ro_expect(_room.status_sub_text() == "A - PLAY · X - MY SUBMISSIONS · START - TOP 10",
+		"tournie controls line: A - PLAY · X - MY SUBMISSIONS · START - TOP 10 stands under the headline - every tournie command named, FIX187's board door included (got '%s')" % _room.status_sub_text())
 	var psz: Vector2 = _room.status_plate_size()
 	_ro_expect(psz.y > 0.10,
 		"tournie controls line: the plate grows for the controls line (size %s, shipped height 0.088)" % str(psz))
