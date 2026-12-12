@@ -131,7 +131,7 @@ import (
 // session header line alongside the launcher version the
 // contract carries, so a field log names both halves of the
 // pair that produced it.
-const WatchdogVersion = "1.1.74"
+const WatchdogVersion = "1.1.75"
 
 type Contract struct {
 	Version int  `json:"version"`
@@ -1457,8 +1457,8 @@ func main() {
 				// detector watches the foreground (in a live,
 				// sighted session that has seen play take the
 				// foreground away from the editor, the editor
-				// holding the foreground for the sustain means
-				// the table exit landed there) and asks VPX to
+				// holding the foreground across the confirm
+				// tick means the table exit landed there) and asks VPX to
 				// close - orderly, escalating, never a kill.
 				// The decision is shared logic; the sends are
 				// platform leaves. When VPX dies, the ordinary
@@ -1569,7 +1569,7 @@ func main() {
 				// detector's suspicion, read off the state
 				// its tick just left, requests the hold at
 				// the episode's first tick — the whole
-				// sustain ahead of the fire — and its
+				// confirm ahead of the fire — and its
 				// breaking cancels the hold again (the
 				// evaporation road). bridge=confirm stands
 				// the stage down: holds then come only
@@ -1592,7 +1592,17 @@ func main() {
 				switch act {
 				case closeFEC:
 					ack := sendFrontEndControlsClose(c.GamePID)
-					logf("watchdog: session %d: editor has held the foreground for %dms - table exit; sent PinSim::FrontEndControls CLOSE_APP (acknowledged: %v)", c.SessionID, editorForegroundSustainMs, ack)
+					// FIX190: the line prints the timing
+					// that actually fired, as the closer
+					// recorded it at the fire - the editor
+					// hold's elapsed on the editor road,
+					// the player-gone persistence on its
+					// road - never the standing constant.
+					if sessionCloser.fireByPlayerGone {
+						logf("watchdog: session %d: player window gone for %dms - table exit; sent PinSim::FrontEndControls CLOSE_APP (acknowledged: %v)", c.SessionID, sessionCloser.fireElapsedMs, ack)
+					} else {
+						logf("watchdog: session %d: editor has held the foreground for %dms - table exit; sent PinSim::FrontEndControls CLOSE_APP (acknowledged: %v)", c.SessionID, sessionCloser.fireElapsedMs, ack)
+					}
 				case closeNeverPlayed:
 					// FIX153: the never-played bound - the
 					// table failed into its editor and no

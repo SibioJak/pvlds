@@ -1,5 +1,7 @@
 package main
 
+import "os"
+
 // Session-close duty: the exit detector (platform-free decision
 // logic, unit-tested on Linux) plus the orderly close ladder it
 // fires. The window/foreground snapshot and the message-sending
@@ -86,11 +88,39 @@ package main
 //   from the live transition, exactly as before the handoff
 //   existed (notePush is simply never called for it).
 //
-//   FIRE: the editor window then holds the foreground
-//   continuously for editorForegroundSustainMs. Any tick whose
-//   foreground is not the editor resets the sustain clock -
-//   elapsed time is compared, never tick counts, so cadence
-//   jitter cannot stretch or shrink the sustain.
+//   FIRE (FIX190): the suspicion only has to PERSIST one
+//   guard tick. The editor holding the foreground across one
+//   tick boundary (editorForegroundConfirmMs of elapsed time,
+//   ~400ms at the watchdog's cadence) fires the close; so
+//   does the player window's absence (playerGone) persisting
+//   the same span, wherever the foreground then lies. Any
+//   tick that breaks a reading resets its clock - elapsed
+//   time is compared, never tick counts, so cadence jitter
+//   cannot stretch or shrink the confirm.
+//
+//   WHY ONE TICK (the race the 1200ms sustain lost, field
+//   conviction 2026-12-12): Virtual Desktop Streamer
+//   terminates VPX ~2s after a table hands back to the
+//   editor (SilentProcessExit record, termination code
+//   4294967295 - the same actor that killed LaunchPin.exe
+//   on 2026-12-03). VPinMAME writes the table's nvram only
+//   during VPX's graceful shutdown, so a fire that waits
+//   out the old editorForegroundSustainMs lands inside the
+//   kill window and the score dies with the process (every
+//   Pin-Bot session from 2026-12-07 to the conviction).
+//   The graceful shutdown completes sub-second once
+//   triggered (session 581: CLOSE_APP and death the same
+//   second, the write landed), so one tick of persistence
+//   is all the confirmation the fire needs, and it leaves
+//   most of the kill window unused. The sustain's old
+//   rationale - blip protection - is now served by the
+//   one-tick persistence itself (a one-tick editor blip, a
+//   dialog shuffle, a herding flicker still cannot fire:
+//   session 578's dialog tick broke the episode exactly as
+//   before) plus the playerGone corroboration. The NC seam
+//   PVLDS_FIX190_NC=lateclose restores the pre-FIX190
+//   judgement exactly (the sustain fire, no player-gone
+//   road).
 //
 // THE LADDER (unchanged from the window-trigger era): (1) the
 // PinSim::FrontEndControls terminate request (published
@@ -207,13 +237,18 @@ const (
 )
 
 const (
-	// How long the editor must HOLD the foreground, continuously,
-	// before the close fires: the landing confirmation. Long
-	// enough that a transient editor focus (a dialog shuffle, a
-	// herding-era blip) is not an exit; short enough that the
-	// return still feels prompt. Elapsed milliseconds are
-	// compared, so the 400ms tick cadence (~3 ticks) cannot
-	// stretch it.
+	// FIX190: how long a suspicion reading must PERSIST before
+	// the close fires: one guard tick of elapsed time (~400ms
+	// at the watchdog's cadence). The editor-foreground road
+	// and the player-gone road both judge on this span, each
+	// on its own clock. See the header's FIRE paragraph for
+	// the race this wins and why one tick is safe.
+	editorForegroundConfirmMs = 400
+	// The pre-FIX190 fire threshold: the editor holding the
+	// foreground continuously for this long. It survives only
+	// as the NC seam's restored law (PVLDS_FIX190_NC=lateclose
+	// judges the editor road on it and stands the player-gone
+	// road down - the old judgement exactly).
 	editorForegroundSustainMs = 1200
 	// Grace after the FrontEndControls request before escalating
 	// to WM_CLOSE (an acked request still needs a moment to act).
@@ -230,6 +265,22 @@ const (
 	neverPlayedBoundMs = pendingTimeoutSec * 1000
 )
 
+// FIX190 NC seam: PVLDS_FIX190_NC=lateclose restores the
+// pre-FIX190 fire judgement exactly (the editor road judged
+// on editorForegroundSustainMs, no player-gone road). A var,
+// not a const, so the harness can flip it in-process.
+var fix190LateClose = os.Getenv("PVLDS_FIX190_NC") == "lateclose"
+
+// fireAfterMs is the stage-0 editor road's threshold in
+// force: the FIX190 one-tick confirm, or the pre-FIX190
+// sustain under the NC seam.
+func (cl *closer) fireAfterMs() int64 {
+	if fix190LateClose {
+		return editorForegroundSustainMs
+	}
+	return editorForegroundConfirmMs
+}
+
 // closer is the per-session exit detector + close ladder. The
 // duty is unconditional - there is no switch - but it only acts
 // in a live session with the game process alive: the exit
@@ -242,11 +293,25 @@ type closer struct {
 	excursion     bool  // arming half (b): the player window held the foreground - on a live tick (subject to the push guard), or on a loading tick carrying the runtime witness as well (FIX150/FIX153, see tick)
 	armed         bool  // both arming halves latched; the arm is reported once, on its tick
 	editorSinceMs int64 // first tick of the current sustained editor foreground; 0 = not in it
-	stage         int   // 0 watching, 1 FEC sent, 2 WM_CLOSE sent, 3 gave up
-	actionAtMs    int64 // when the current stage's action went out
-	pushMs        int64 // when this session's one-shot focus handoff fired; 0 = no push (yet)
-	liveSinceMs   int64 // FIX153: the first live tick's clock - the never-played bound measures from here
-	liveClocked   bool  // FIX153: liveSinceMs stands (a first live tick at t=0 must not read as unset)
+	// FIX190: the player-gone reading's persistence clock -
+	// the first tick of the current continuous playerGone
+	// reading (tick derives it from the snapshot's
+	// playerHWND, the same fact the caller feeds
+	// suspicion()); 0 = a player target stood in the last
+	// tick's window set.
+	playerGoneSinceMs int64
+	stage             int   // 0 watching, 1 FEC sent, 2 WM_CLOSE sent, 3 gave up
+	actionAtMs        int64 // when the current stage's action went out
+	// FIX190: the stage-0 fire's own facts, recorded at the
+	// fire so the caller's log line prints the timing that
+	// actually fired: fireElapsedMs is the elapsed that
+	// crossed the confirm (the editor hold, or the
+	// player-gone persistence when fireByPlayerGone).
+	fireElapsedMs    int64
+	fireByPlayerGone bool
+	pushMs           int64 // when this session's one-shot focus handoff fired; 0 = no push (yet)
+	liveSinceMs      int64 // FIX153: the first live tick's clock - the never-played bound measures from here
+	liveClocked      bool  // FIX153: liveSinceMs stands (a first live tick at t=0 must not read as unset)
 }
 
 // suspicion reports the detector's raw exit suspicion,
@@ -259,8 +324,8 @@ type closer struct {
 // the caller's half of the reading). FIX175's bridge
 // suspicion stage (bridge.go) keys on exactly this:
 // the suspicion is the confirmation's first tick -
-// the editor's foreground hold the sustain will judge
-// for editorForegroundSustainMs before it fires - so a
+// the editor's foreground hold the confirm will judge
+// for editorForegroundConfirmMs before it fires - so a
 // hold requested on suspicion is already standing,
 // and the bridge already presenting, when the fire
 // lands. An unarmed session never suspects: without
@@ -334,6 +399,7 @@ func (cl *closer) tick(nowMs int64, sessionID int, state string, alive bool, sig
 			cl.excursion = true
 		}
 		cl.editorSinceMs = 0
+		cl.playerGoneSinceMs = 0
 		return closeNone, false
 	}
 	// FIX153: the never-played bound's clock starts at the
@@ -343,6 +409,22 @@ func (cl *closer) tick(nowMs int64, sessionID int, state string, alive bool, sig
 	if !cl.liveClocked {
 		cl.liveSinceMs = nowMs
 		cl.liveClocked = true
+	}
+	// FIX190: the player-gone reading's persistence clock.
+	// The reading is the caller's raw per-tick census -
+	// ws.playerHWND == 0, no player target in this tick's
+	// window set (the same fact the caller feeds
+	// suspicion()) - so one tick of it proves nothing: the
+	// clock runs only while the reading stands
+	// continuously, and any tick with a player target in
+	// the set resets it, exactly as a non-editor tick
+	// resets the sustain clock.
+	if ws.playerHWND == 0 {
+		if cl.playerGoneSinceMs == 0 {
+			cl.playerGoneSinceMs = nowMs
+		}
+	} else {
+		cl.playerGoneSinceMs = 0
 	}
 	// Arming. The excursion half registers on a live tick
 	// whose foreground is the PLAYER WINDOW - before or
@@ -364,7 +446,23 @@ func (cl *closer) tick(nowMs int64, sessionID int, state string, alive bool, sig
 		armedNow = true
 	}
 	if cl.armed || cl.stage > 0 {
-		// The sustain and the ladder. The stage half also
+		// FIX190: the player-gone road. The player window's
+		// absence persisting the confirm span fires the close
+		// on this tick, wherever the foreground lies - the
+		// foreground cannot be the player (there is none),
+		// and the table-exit shape on a rig whose player
+		// window actually closes is exactly this: the editor
+		// standing, the player gone, the foreground wherever
+		// the desktop left it. (Stood down under the NC
+		// seam: the pre-FIX190 judgement had no such road.)
+		if cl.stage == 0 && !fix190LateClose && cl.playerGoneSinceMs != 0 && nowMs-cl.playerGoneSinceMs >= editorForegroundConfirmMs {
+			cl.stage = 1
+			cl.actionAtMs = nowMs
+			cl.fireElapsedMs = nowMs - cl.playerGoneSinceMs
+			cl.fireByPlayerGone = true
+			return closeFEC, armedNow
+		}
+		// The confirm and the ladder. The stage half also
 		// runs unarmed when a ladder is already in flight:
 		// the never-played bound (below) starts one without
 		// an arm, and its escalation and give-up must still
@@ -384,9 +482,11 @@ func (cl *closer) tick(nowMs int64, sessionID int, state string, alive bool, sig
 		}
 		switch cl.stage {
 		case 0:
-			if nowMs-cl.editorSinceMs >= editorForegroundSustainMs {
+			if nowMs-cl.editorSinceMs >= cl.fireAfterMs() {
 				cl.stage = 1
 				cl.actionAtMs = nowMs
+				cl.fireElapsedMs = nowMs - cl.editorSinceMs
+				cl.fireByPlayerGone = false
 				return closeFEC, armedNow
 			}
 		case 1:

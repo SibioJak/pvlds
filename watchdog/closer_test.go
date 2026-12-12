@@ -17,8 +17,9 @@ import "testing"
 // detector arms on (sighting stamped) + (a play excursion:
 // the player window holding the foreground - FIX153; a merely
 // non-editor foreground is the load's own cycling and arms
-// nothing), then fires when the editor holds the foreground
-// for editorForegroundSustainMs. A session that never latches
+// nothing), then fires when a suspicion reading persists one
+// guard tick (FIX190: editorForegroundConfirmMs - the editor
+// holding the foreground, or the player window gone). A session that never latches
 // play and never stamps its runtime is closed at the
 // never-played bound instead (FIX153's editor landing). The duty
 // is unconditional (no switch, no hold gesture - both stricken
@@ -32,6 +33,12 @@ type tickIn struct {
 	runtime  bool // the session's runtime has been sighted (FIX150's loading witness half)
 	fgEd     bool // the foreground is the editor window
 	fgPlayer bool // the foreground is the player window itself
+	// FIX190: the player window is gone from the game's
+	// window set this tick (the snapshot carries no player
+	// target). Default false: a standing player target
+	// (playerHWND 777 in drive) - the shape on Chris's rig,
+	// where the SDL window persists behind the editor.
+	playerGone bool
 }
 
 var (
@@ -52,7 +59,11 @@ func drive(c *closer, session int, fromMs int64, n int, stepMs int64, in tickIn)
 	var out []closeAction
 	arms := 0
 	for i := 0; i < n; i++ {
-		a, armed := c.tick(fromMs+int64(i)*stepMs, session, in.state, in.alive, in.sighted, in.runtime, windowState{fgIsEditor: in.fgEd, fgIsPlayer: in.fgPlayer, editorHWND: 99})
+		ws := windowState{fgIsEditor: in.fgEd, fgIsPlayer: in.fgPlayer, editorHWND: 99, playerHWND: 777}
+		if in.playerGone {
+			ws.playerHWND = 0
+		}
+		a, armed := c.tick(fromMs+int64(i)*stepMs, session, in.state, in.alive, in.sighted, in.runtime, ws)
 		if a != closeNone {
 			out = append(out, a)
 		}
@@ -75,38 +86,47 @@ func arm(t *testing.T, c *closer, session int, atMs int64) {
 	}
 }
 
-// The arm latches on the excursion tick, the sustain runs on
-// elapsed time, and the close fires at editorForegroundSustainMs
-// after the editor foreground begins - not a tick inside it.
+// The arm latches on the excursion tick, the confirm runs on
+// elapsed time, and the close fires at editorForegroundConfirmMs
+// after the editor foreground begins - not a tick inside it
+// (FIX190: the one-tick confirm, not the old 1200ms sustain).
 func TestDetectorArmsAndFiresOnSustain(t *testing.T) {
 	c := &closer{}
 	arm(t, c, 1, 0)
-	// Editor foreground from t=100: nothing up to +1100ms of it.
-	if got, _ := drive(c, 1, 100, 12, 100, fgEditor); len(got) != 0 {
-		t.Fatalf("fired inside the sustain: %v", got)
+	// Editor foreground from t=100: nothing while the elapsed
+	// is inside the confirm (ticks at 100..100+confirm-100).
+	if got, _ := drive(c, 1, 100, int(editorForegroundConfirmMs/100), 100, fgEditor); len(got) != 0 {
+		t.Fatalf("fired inside the confirm: %v", got)
 	}
-	got, arms := drive(c, 1, 1300, 1, 100, fgEditor)
+	got, arms := drive(c, 1, 100+editorForegroundConfirmMs, 1, 100, fgEditor)
 	if len(got) != 1 || got[0] != closeFEC {
-		t.Fatalf("expected FEC at the sustain boundary, got %v", got)
+		t.Fatalf("expected FEC at the confirm boundary, got %v", got)
 	}
 	if arms != 0 {
 		t.Fatalf("arm event fired twice")
 	}
 }
 
-// A sub-sustain editor blip (a dialog shuffle, a focus flicker)
-// breaks the sustain clock; a later genuine landing starts it
-// fresh and fires on its own full sustain.
+// A sub-confirm editor blip (a dialog shuffle, a focus flicker)
+// breaks the confirm clock; a later genuine landing starts it
+// fresh and fires on its own full confirm. (FIX190: the blip
+// is now anything under one guard tick - the persistence is
+// the protection the 1200ms sustain used to provide.)
 func TestDetectorSustainResetsWhenForegroundLeaves(t *testing.T) {
 	c := &closer{}
 	arm(t, c, 1, 0)
-	drive(c, 1, 100, 8, 100, fgEditor) // 800ms of editor foreground
-	drive(c, 1, 900, 1, 100, fgPlayer) // leaves: clock resets
-	if got, _ := drive(c, 1, 1000, 12, 100, fgEditor); len(got) != 0 {
-		t.Fatalf("fired on the stale sustain after the reset: %v", got)
+	// A blip: editor foreground that leaves one tick before
+	// the confirm would complete (elapsed peaks at
+	// confirm-100).
+	drive(c, 1, 100, int(editorForegroundConfirmMs/100)-1, 100, fgEditor)
+	drive(c, 1, 100+editorForegroundConfirmMs-100, 1, 100, fgPlayer) // leaves: clock resets
+	// The fresh landing: nothing inside its own confirm...
+	if got, _ := drive(c, 1, 100+editorForegroundConfirmMs, int(editorForegroundConfirmMs/100), 100, fgEditor); len(got) != 0 {
+		t.Fatalf("fired on the stale confirm after the reset: %v", got)
 	}
-	if got, _ := drive(c, 1, 2200, 1, 100, fgEditor); len(got) != 1 || got[0] != closeFEC {
-		t.Fatalf("expected FEC after the fresh full sustain, got %v", got)
+	// ...and the fire at its boundary.
+	if got, _ := drive(c, 1, 100+2*editorForegroundConfirmMs, 1, 100, fgEditor); len(got) != 1 || got[0] != closeFEC {
+		t.Fatalf("expected FEC after the fresh full confirm, got %v", got)
 	}
 }
 
@@ -167,13 +187,13 @@ func TestDetectorInertDuringLoading(t *testing.T) {
 		t.Fatalf("armed/fired on a live continuation without a live excursion (arms=%d, actions=%v)", arms, got)
 	}
 	// ...until a live excursion happens, after which a fresh
-	// full sustain fires.
+	// full confirm fires.
 	arm(t, c, 1, 15500)
-	if got, _ := drive(c, 1, 15600, 12, 100, fgEditor); len(got) != 0 {
-		t.Fatalf("fired inside the post-arm sustain: %v", got)
+	if got, _ := drive(c, 1, 15600, int(editorForegroundConfirmMs/100), 100, fgEditor); len(got) != 0 {
+		t.Fatalf("fired inside the post-arm confirm: %v", got)
 	}
-	if got, _ := drive(c, 1, 16800, 1, 100, fgEditor); len(got) != 1 || got[0] != closeFEC {
-		t.Fatalf("expected FEC after the post-arm sustain, got %v", got)
+	if got, _ := drive(c, 1, 15600+editorForegroundConfirmMs, 1, 100, fgEditor); len(got) != 1 || got[0] != closeFEC {
+		t.Fatalf("expected FEC after the post-arm confirm, got %v", got)
 	}
 }
 
@@ -185,7 +205,7 @@ func TestDetectorInertDuringLoading(t *testing.T) {
 // the load cannot counterfeit: the runtime has been
 // sighted AND the foreground is the player window itself.
 // Nothing arms or fires during loading; the arm completes
-// on the first live tick, the sustain runs from there, and
+// on the first live tick, the confirm runs from there, and
 // the close fires on it - the pre-gate choreography,
 // restored for a table that exited during the hold.
 func TestDetectorLoadingWitnessLatches(t *testing.T) {
@@ -197,20 +217,20 @@ func TestDetectorLoadingWitnessLatches(t *testing.T) {
 		t.Fatalf("armed/fired during loading on the witness (arms=%d, actions=%v)", arms, got)
 	}
 	// The table lands in its editor, still loading: inert,
-	// and the sustain does not pre-run.
+	// and the confirm does not pre-run.
 	loadEd := tickIn{state: "loading", alive: true, sighted: true, runtime: true, fgEd: true}
 	if got, arms := drive(c, 1, 3000, 30, 100, loadEd); arms != 0 || len(got) != 0 {
 		t.Fatalf("armed/fired during loading on the landing (arms=%d, actions=%v)", arms, got)
 	}
 	// Live, the editor still holding the foreground: the
 	// arm completes on the first live tick (the latched
-	// excursion + the sighting), the sustain runs its full
+	// excursion + the sighting), the confirm runs its full
 	// length from there, then the close fires.
-	if got, arms := drive(c, 1, 6000, 12, 100, fgEditor); arms != 1 || len(got) != 0 {
-		t.Fatalf("expected exactly the arm inside the sustain (arms=%d, actions=%v)", arms, got)
+	if got, arms := drive(c, 1, 6000, int(editorForegroundConfirmMs/100), 100, fgEditor); arms != 1 || len(got) != 0 {
+		t.Fatalf("expected exactly the arm inside the confirm (arms=%d, actions=%v)", arms, got)
 	}
-	if got, _ := drive(c, 1, 7300, 1, 100, fgEditor); len(got) != 1 || got[0] != closeFEC {
-		t.Fatalf("expected FEC at the sustain boundary, got %v", got)
+	if got, _ := drive(c, 1, 6000+editorForegroundConfirmMs, 1, 100, fgEditor); len(got) != 1 || got[0] != closeFEC {
+		t.Fatalf("expected FEC at the confirm boundary, got %v", got)
 	}
 }
 
@@ -244,28 +264,28 @@ func TestDetectorLoadingNoWitnessNoLatch(t *testing.T) {
 func TestDetectorEscalatesPausesAndGivesUpOnce(t *testing.T) {
 	c := &closer{}
 	arm(t, c, 1, 0)
-	drive(c, 1, 100, 12, 100, fgEditor) // sustain runs to t=1200
-	got, _ := drive(c, 1, 1300, 1, 100, fgEditor)
-	if len(got) != 1 || got[0] != closeFEC { // FEC at 1300
+	drive(c, 1, 100, int(editorForegroundConfirmMs/100), 100, fgEditor) // confirm runs
+	got, _ := drive(c, 1, 100+editorForegroundConfirmMs, 1, 100, fgEditor)
+	if len(got) != 1 || got[0] != closeFEC { // FEC at the confirm boundary
 		t.Fatalf("expected FEC, got %v", got)
 	}
 	// Foreground leaves for a long stretch: no escalation.
-	if got, _ := drive(c, 1, 1400, 100, 100, fgPlayer); len(got) != 0 {
+	if got, _ := drive(c, 1, 200+editorForegroundConfirmMs, 100, 100, fgPlayer); len(got) != 0 {
 		t.Fatalf("ladder advanced while the foreground was away: %v", got)
 	}
 	// The editor state returns; the grace is long past, so the
 	// escalation lands on the first editor tick.
-	if got, _ := drive(c, 1, 11400, 1, 100, fgEditor); len(got) != 1 || got[0] != closeWMClose {
+	if got, _ := drive(c, 1, 10200+editorForegroundConfirmMs, 1, 100, fgEditor); len(got) != 1 || got[0] != closeWMClose {
 		t.Fatalf("expected WM_CLOSE on the ladder's return, got %v", got)
 	}
 	// Give up 12s later, and never anything again.
-	if got, _ := drive(c, 1, 11500, 119, 100, fgEditor); len(got) != 0 {
+	if got, _ := drive(c, 1, 10300+editorForegroundConfirmMs, 119, 100, fgEditor); len(got) != 0 {
 		t.Fatalf("gave up early: %v", got)
 	}
-	if got, _ := drive(c, 1, 23400, 1, 100, fgEditor); len(got) != 1 || got[0] != closeGiveUp {
+	if got, _ := drive(c, 1, 22200+editorForegroundConfirmMs, 1, 100, fgEditor); len(got) != 1 || got[0] != closeGiveUp {
 		t.Fatalf("expected the give-up, got %v", got)
 	}
-	if got, _ := drive(c, 1, 23500, 200, 100, fgEditor); len(got) != 0 {
+	if got, _ := drive(c, 1, 22300+editorForegroundConfirmMs, 200, 100, fgEditor); len(got) != 0 {
 		t.Fatalf("acted after giving up: %v", got)
 	}
 }
@@ -337,7 +357,8 @@ func TestDetectorPushGuardNewSession(t *testing.T) {
 // hold killed the table; here nothing may arm and nothing may
 // fire. Leg (b) rides the same session: the player foreground
 // arrives late (the load finished), play proceeds, and a
-// genuine exit landing afterwards fires exactly as before.
+// genuine exit landing afterwards fires on the confirm
+// (FIX190's timing; the arming law is FIX153's, unchanged).
 func TestFix153Session329Replay(t *testing.T) {
 	c := &closer{}
 	// Spawn instant: live (promoted), editor foreground, the
@@ -375,13 +396,13 @@ func TestFix153Session329Replay(t *testing.T) {
 		t.Fatalf("expected exactly the arm when play took the foreground (arms=%d, actions=%v)", arms, got)
 	}
 	// A genuine exit landing: the editor holds the foreground
-	// and the close fires on the full sustain (leg (b)).
+	// and the close fires on the full confirm (leg (b)).
 	exitEd := tickIn{state: "live", alive: true, sighted: true, runtime: true, fgEd: true}
-	if got, _ := drive(c, 1, 6100, 12, 100, exitEd); len(got) != 0 {
-		t.Fatalf("fired inside the post-play sustain: %v", got)
+	if got, _ := drive(c, 1, 6100, int(editorForegroundConfirmMs/100), 100, exitEd); len(got) != 0 {
+		t.Fatalf("fired inside the post-play confirm: %v", got)
 	}
-	if got, _ := drive(c, 1, 7300, 1, 100, exitEd); len(got) != 1 || got[0] != closeFEC {
-		t.Fatalf("expected FEC after the post-play sustain, got %v", got)
+	if got, _ := drive(c, 1, 6100+editorForegroundConfirmMs, 1, 100, exitEd); len(got) != 1 || got[0] != closeFEC {
+		t.Fatalf("expected FEC after the post-play confirm, got %v", got)
 	}
 }
 
@@ -480,5 +501,138 @@ func TestDetectorBoundsAndNewSession(t *testing.T) {
 	arm(t, c, 2, 160000)
 	if got, _ := drive(c, 2, 160100, 13, 100, fgEditor); len(got) != 1 || got[0] != closeFEC {
 		t.Fatalf("session 2 did not fire on its own arm + sustain: %v", got)
+	}
+}
+
+// ---- FIX190 legs: the one-tick confirm (the race against
+// the external terminator, convicted 2026-12-12). ----
+
+// FIX190 leg (a): at the watchdog's real 400ms cadence, an
+// editor foreground that persists to the NEXT tick fires -
+// the close lands at the confirm (~400ms), not at the old
+// 1200ms sustain. The fire's recorded facts name the road
+// and the elapsed that crossed.
+func TestFix190FiresAtConfirmNotSustain(t *testing.T) {
+	c := &closer{}
+	arm(t, c, 1, 0)
+	// The suspicion tick: the editor takes the foreground.
+	if got, _ := drive(c, 1, 1000, 1, 400, fgEditor); len(got) != 0 {
+		t.Fatalf("fired on the suspicion tick itself: %v", got)
+	}
+	// The next guard tick: the reading persisted - fire.
+	got, _ := drive(c, 1, 1000+editorForegroundConfirmMs, 1, 400, fgEditor)
+	if len(got) != 1 || got[0] != closeFEC {
+		t.Fatalf("expected FEC one tick after the suspicion, got %v", got)
+	}
+	if c.fireByPlayerGone || c.fireElapsedMs != editorForegroundConfirmMs {
+		t.Fatalf("the fire's facts = (elapsed %d, byPlayerGone %v), want (%d, false)", c.fireElapsedMs, c.fireByPlayerGone, editorForegroundConfirmMs)
+	}
+}
+
+// FIX190 leg (b): a one-tick editor blip fires nothing - the
+// session 578 shape (an editor tick, then a dialog tick
+// inside the same second). The blip's clock is broken by
+// the non-editor tick exactly as the sustain clock was; a
+// later genuine hold fires on its own fresh confirm.
+func TestFix190OneTickBlipFiresNothing(t *testing.T) {
+	c := &closer{}
+	arm(t, c, 1, 0)
+	fgDialog := tickIn{state: "live", alive: true, sighted: true} // a non-editor, non-player foreground; the player window stands
+	if got, _ := drive(c, 1, 1000, 1, 400, fgEditor); len(got) != 0 {
+		t.Fatalf("fired on the blip's first tick: %v", got)
+	}
+	if got, _ := drive(c, 1, 1400, 1, 400, fgDialog); len(got) != 0 {
+		t.Fatalf("fired on the dialog tick that broke the blip: %v", got)
+	}
+	// A fresh hold starts a fresh clock: nothing on its
+	// first tick, the fire on its second.
+	if got, _ := drive(c, 1, 1800, 1, 400, fgEditor); len(got) != 0 {
+		t.Fatalf("fired on the fresh hold's first tick (a stale clock would have): %v", got)
+	}
+	if got, _ := drive(c, 1, 2200, 1, 400, fgEditor); len(got) != 1 || got[0] != closeFEC {
+		t.Fatalf("expected FEC on the fresh hold's confirm, got %v", got)
+	}
+}
+
+// FIX190 leg (c): the player-gone road. The reading is a
+// raw per-tick census, so it must PERSIST the same one
+// tick: a single gone tick fires nothing, the reading
+// standing at the next tick fires on that tick - with the
+// foreground on a bystander, not the editor (the shape on
+// a rig whose player window actually closes). A gone blip
+// (gone one tick, back the next) likewise fires nothing,
+// and a later standing reading fires on its own clock.
+func TestFix190PlayerGoneFiresWhenPersisted(t *testing.T) {
+	fgGone := tickIn{state: "live", alive: true, sighted: true, playerGone: true}
+	c := &closer{}
+	arm(t, c, 1, 0)
+	if got, _ := drive(c, 1, 1000, 1, 400, fgGone); len(got) != 0 {
+		t.Fatalf("fired on the first gone tick (an unpersisted census): %v", got)
+	}
+	got, _ := drive(c, 1, 1000+editorForegroundConfirmMs, 1, 400, fgGone)
+	if len(got) != 1 || got[0] != closeFEC {
+		t.Fatalf("expected FEC on the persisted gone reading, got %v", got)
+	}
+	if !c.fireByPlayerGone || c.fireElapsedMs != editorForegroundConfirmMs {
+		t.Fatalf("the fire's facts = (elapsed %d, byPlayerGone %v), want (%d, true)", c.fireElapsedMs, c.fireByPlayerGone, editorForegroundConfirmMs)
+	}
+	// The blip: gone, back, gone - no fire until the second
+	// standing reading completes its own persistence.
+	c2 := &closer{}
+	arm(t, c2, 1, 0)
+	drive(c2, 1, 1000, 1, 400, fgGone)
+	if got, _ := drive(c2, 1, 1400, 1, 400, fgPlayer); len(got) != 0 {
+		t.Fatalf("fired as the gone blip broke: %v", got)
+	}
+	if got, _ := drive(c2, 1, 1800, 1, 400, fgGone); len(got) != 0 {
+		t.Fatalf("fired on the fresh gone reading's first tick: %v", got)
+	}
+	if got, _ := drive(c2, 1, 2200, 1, 400, fgGone); len(got) != 1 || got[0] != closeFEC {
+		t.Fatalf("expected FEC on the fresh gone reading's confirm, got %v", got)
+	}
+}
+
+// FIX190 leg (the NC seam): PVLDS_FIX190_NC=lateclose's
+// in-process twin - with the seam flipped, the judgement
+// is the pre-FIX190 one exactly: no fire at the confirm,
+// the fire at the 1200ms sustain, and no player-gone road
+// at all (a standing gone reading, however long, fires
+// nothing; the session still closes on the editor road's
+// old timing afterwards).
+func TestFix190LateCloseRestoresSustain(t *testing.T) {
+	was := fix190LateClose
+	fix190LateClose = true
+	defer func() { fix190LateClose = was }()
+
+	c := &closer{}
+	arm(t, c, 1, 0)
+	// Editor ticks at the real cadence: nothing at the
+	// confirm (400), nothing at 800, the fire at the
+	// sustain (1200).
+	if got, _ := drive(c, 1, 1000, 3, 400, fgEditor); len(got) != 0 {
+		t.Fatalf("fired before the sustain under NC: %v", got)
+	}
+	got, _ := drive(c, 1, 1000+editorForegroundSustainMs, 1, 400, fgEditor)
+	if len(got) != 1 || got[0] != closeFEC {
+		t.Fatalf("expected FEC at the sustain under NC, got %v", got)
+	}
+	if c.fireByPlayerGone {
+		t.Fatalf("the NC fire came by the player-gone road")
+	}
+	// The player-gone road is stood down: a long standing
+	// reading fires nothing...
+	c2 := &closer{}
+	arm(t, c2, 1, 0)
+	fgGone := tickIn{state: "live", alive: true, sighted: true, playerGone: true}
+	if got, _ := drive(c2, 1, 1000, 5, 400, fgGone); len(got) != 0 {
+		t.Fatalf("the player-gone road fired under NC: %v", got)
+	}
+	// ...and the editor road still closes the session on
+	// the old timing.
+	if got, _ := drive(c2, 1, 3000, 3, 400, fgEditor); len(got) != 0 {
+		t.Fatalf("fired before the sustain under NC (second session): %v", got)
+	}
+	if got, _ := drive(c2, 1, 3000+editorForegroundSustainMs, 1, 400, fgEditor); len(got) != 1 || got[0] != closeFEC {
+		t.Fatalf("expected FEC at the sustain under NC (second session), got %v", got)
 	}
 }

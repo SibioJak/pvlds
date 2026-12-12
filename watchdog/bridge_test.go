@@ -238,21 +238,22 @@ func TestDiagBridgeOffParses(t *testing.T) {
 
 // fireCloser drives a fresh closer to its closeFEC
 // fire on the standing facts (player foreground, then
-// the editor holding the sustain) and returns it at
-// the fire tick.
+// the editor holding the confirm - FIX190's one-tick
+// persistence) and returns it at the fire tick.
 func fireCloser(t *testing.T, cl *closer, sessionID int) int64 {
 	t.Helper()
-	if act, _ := cl.tick(1000, sessionID, "live", true, true, true, windowState{fgIsPlayer: true}); act != closeNone {
+	if act, _ := cl.tick(1000, sessionID, "live", true, true, true, windowState{fgIsPlayer: true, playerHWND: 777}); act != closeNone {
 		t.Fatalf("the excursion tick acted: %v", act)
 	}
-	if act, _ := cl.tick(1100, sessionID, "live", true, true, true, windowState{fgIsEditor: true}); act != closeNone {
-		t.Fatalf("the sustain's first tick acted: %v", act)
+	if act, _ := cl.tick(1100, sessionID, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777}); act != closeNone {
+		t.Fatalf("the confirm's first tick acted: %v", act)
 	}
-	act, _ := cl.tick(2400, sessionID, "live", true, true, true, windowState{fgIsEditor: true})
+	fireMs := int64(1100) + editorForegroundConfirmMs
+	act, _ := cl.tick(fireMs, sessionID, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777})
 	if act != closeFEC {
-		t.Fatalf("the sustain's completion = %v, want closeFEC", act)
+		t.Fatalf("the confirm's completion = %v, want closeFEC", act)
 	}
-	return 2400
+	return fireMs
 }
 
 // Leg (the wiring): the main loop's exact sequence
@@ -262,7 +263,7 @@ func fireCloser(t *testing.T, cl *closer, sessionID int) int64 {
 // (its next tick does not act while the stage waits),
 // the bridge's holding report releases the stage, and
 // the resumed tick re-fires the close on the standing
-// sustain. The send the switch performs belongs to
+// editor hold. The send the switch performs belongs to
 // that second fire: the hold was requested BEFORE
 // CLOSE_APP.
 func TestBridgeStageWiring(t *testing.T) {
@@ -295,8 +296,8 @@ func TestBridgeStageWiring(t *testing.T) {
 		t.Fatalf("the holding poll = %v, want proceed", got)
 	}
 	// The resumed tick re-fires the close at once (the
-	// sustain stood through the rewind).
-	if act, _ := cl.tick(fireMs+800, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeFEC {
+	// editor hold stood through the rewind).
+	if act, _ := cl.tick(fireMs+800, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777}); act != closeFEC {
 		t.Fatalf("the resumed tick = %v, want closeFEC (the send)", act)
 	}
 }
@@ -413,7 +414,7 @@ func TestDiagBridgeModesParse(t *testing.T) {
 }
 
 // Leg: the closer's suspicion reading — an armed
-// session suspects on the sustain's first tick (the
+// session suspects on the confirm's first tick (the
 // editor holding, the ladder unfired) and on the
 // player window's disappearance; an unarmed session
 // never suspects, and a fired ladder no longer does.
@@ -421,19 +422,19 @@ func TestCloserSuspicion(t *testing.T) {
 	cl := &closer{}
 	// Unarmed: no excursion yet — an editor foreground
 	// is the spawn state continuing, not an exit.
-	if _, _ = cl.tick(1000, 5, "live", true, true, true, windowState{fgIsEditor: true}); cl.suspicion(true) {
+	if _, _ = cl.tick(1000, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777}); cl.suspicion(true) {
 		t.Fatal("an unarmed session must never suspect")
 	}
 	// The excursion arms it (sighted + player foreground).
-	if act, _ := cl.tick(1100, 5, "live", true, true, true, windowState{fgIsPlayer: true}); act != closeNone {
+	if act, _ := cl.tick(1100, 5, "live", true, true, true, windowState{fgIsPlayer: true, playerHWND: 777}); act != closeNone {
 		t.Fatalf("the excursion tick acted: %v", act)
 	}
-	// The sustain's first tick: suspicion stands.
-	if act, _ := cl.tick(1200, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeNone {
-		t.Fatalf("the sustain's first tick acted: %v", act)
+	// The confirm's first tick: suspicion stands.
+	if act, _ := cl.tick(1200, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777}); act != closeNone {
+		t.Fatalf("the confirm's first tick acted: %v", act)
 	}
 	if !cl.suspicion(false) {
-		t.Fatal("the sustain's first tick must suspect (editor road)")
+		t.Fatal("the confirm's first tick must suspect (editor road)")
 	}
 	// The foreground leaves the editor for a bystander
 	// while the player window vanishes: the editor
@@ -447,13 +448,13 @@ func TestCloserSuspicion(t *testing.T) {
 	if !cl.suspicion(true) {
 		t.Fatal("the player window gone in an armed session must suspect (player-gone road)")
 	}
-	// The sustain completes and the ladder fires: a
+	// The confirm completes and the ladder fires: a
 	// fired ladder no longer suspects.
-	if act, _ := cl.tick(1400, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeNone {
-		t.Fatalf("the fresh sustain's first tick acted: %v", act)
+	if act, _ := cl.tick(1400, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777}); act != closeNone {
+		t.Fatalf("the fresh confirm's first tick acted: %v", act)
 	}
-	if act, _ := cl.tick(2700, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeFEC {
-		t.Fatalf("the sustain's completion = %v, want closeFEC", act)
+	if act, _ := cl.tick(1400+editorForegroundConfirmMs, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777}); act != closeFEC {
+		t.Fatalf("the confirm's completion = %v, want closeFEC", act)
 	}
 	if cl.suspicion(true) {
 		t.Fatal("a fired ladder (stage > 0) must not suspect")
@@ -464,8 +465,8 @@ func TestCloserSuspicion(t *testing.T) {
 // main.go's exact order — the closer ticks, the
 // suspicion step reads the state its tick left, and
 // on the fire the stage ADOPTS the suspicion hold:
-// the request lands on the sustain's FIRST tick (a
-// full sustain ahead of the fire), the contract's
+// the request lands on the confirm's FIRST tick (a
+// full confirm ahead of the fire), the contract's
 // seq never moves at the fire, and the stage then
 // waits and proceeds on the bridge's holding report
 // for the adopted seq, exactly as in FIX174.
@@ -475,15 +476,15 @@ func TestBridgeSuspicionWiring(t *testing.T) {
 	var suspect bridgeSuspect
 
 	// The excursion (arming half b).
-	if act, _ := cl.tick(1000, 5, "live", true, true, true, windowState{fgIsPlayer: true}); act != closeNone {
+	if act, _ := cl.tick(1000, 5, "live", true, true, true, windowState{fgIsPlayer: true, playerHWND: 777}); act != closeNone {
 		t.Fatalf("the excursion tick acted: %v", act)
 	}
 	if ev := suspect.observe(5, cl.suspicion(false), ""); ev != suspectNone {
 		t.Fatalf("the excursion tick's suspicion event = %v, want none", ev)
 	}
-	// The sustain's first tick: the suspicion requests.
-	if act, _ := cl.tick(1100, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeNone {
-		t.Fatalf("the sustain's first tick acted: %v", act)
+	// The confirm's first tick: the suspicion requests.
+	if act, _ := cl.tick(1100, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777}); act != closeNone {
+		t.Fatalf("the confirm's first tick acted: %v", act)
 	}
 	if ev := suspect.observe(5, cl.suspicion(false), ""); ev != suspectRequested {
 		t.Fatalf("the suspicion event = %v, want requested", ev)
@@ -492,18 +493,18 @@ func TestBridgeSuspicionWiring(t *testing.T) {
 	if !c.BridgeHold || c.BridgeHoldSeq != 1 {
 		t.Fatalf("the suspicion hold does not stand ahead of the fire: %+v", c)
 	}
-	// Mid-sustain: the suspicion stands, no second request.
-	if act, _ := cl.tick(1500, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeNone {
-		t.Fatalf("the mid-sustain tick acted: %v", act)
+	// Mid-confirm: the suspicion stands, no second request.
+	if act, _ := cl.tick(1100+editorForegroundConfirmMs/2, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777}); act != closeNone {
+		t.Fatalf("the mid-confirm tick acted: %v", act)
 	}
 	if ev := suspect.observe(5, cl.suspicion(false), ""); ev != suspectNone {
-		t.Fatalf("the mid-sustain event = %v, want none (one request per episode)", ev)
+		t.Fatalf("the mid-confirm event = %v, want none (one request per episode)", ev)
 	}
 	// The fire: the wiring takes the suspicion hold —
 	// adopted, the contract's seq unmoved.
-	act, _ := cl.tick(2400, 5, "live", true, true, true, windowState{fgIsEditor: true})
+	act, _ := cl.tick(1100+editorForegroundConfirmMs, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777})
 	if act != closeFEC {
-		t.Fatalf("the sustain's completion = %v, want closeFEC", act)
+		t.Fatalf("the confirm's completion = %v, want closeFEC", act)
 	}
 	seq := suspect.take(5)
 	if seq != 1 {
@@ -513,20 +514,20 @@ func TestBridgeSuspicionWiring(t *testing.T) {
 		t.Fatalf("the fire moved the contract's hold: %+v (a second request would restart the bridge's hold)", c)
 	}
 	var stage bridgeStage
-	stage.begin(5, seq, 2400)
+	stage.begin(5, seq, 1100+editorForegroundConfirmMs)
 	cl.stage = 0
 	cl.actionAtMs = 0
-	if got := stage.poll(2800, true, bridgeHolding(seq, 99)); got != bridgeStageWait {
+	if got := stage.poll(1100+editorForegroundConfirmMs+400, true, bridgeHolding(seq, 99)); got != bridgeStageWait {
 		t.Fatalf("the stage's first poll = %v, want wait", got)
 	}
 	if err := os.WriteFile(bridgeStatusPath(),
 		[]byte(`{"state": "holding", "hold_seq": 1, "why": "first frame submitted", "pid": 99, "updated_unix_ms": 4}`), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if got := stage.poll(3200, true, bridgeHolding(seq, 99)); got != bridgeStageProceed {
+	if got := stage.poll(1100+editorForegroundConfirmMs+800, true, bridgeHolding(seq, 99)); got != bridgeStageProceed {
 		t.Fatalf("the holding poll = %v, want proceed", got)
 	}
-	if act, _ := cl.tick(3200, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeFEC {
+	if act, _ := cl.tick(1100+editorForegroundConfirmMs+800, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777}); act != closeFEC {
 		t.Fatalf("the resumed tick = %v, want closeFEC (the send)", act)
 	}
 }
@@ -536,23 +537,23 @@ func TestBridgeSuspicionWiring(t *testing.T) {
 // the foreground. The hold is cancelled, the closer
 // never fires on the evaporated episode, and its
 // watch resumes whole: a later editor hold starts a
-// fresh sustain, suspects afresh (a new hold), and
+// fresh confirm, suspects afresh (a new hold), and
 // only its own completion fires.
 func TestBridgeSuspicionEvaporation(t *testing.T) {
 	swapBridgeContract(t, bridgeSeed)
 	cl := &closer{}
 	var suspect bridgeSuspect
-	if act, _ := cl.tick(1000, 5, "live", true, true, true, windowState{fgIsPlayer: true}); act != closeNone {
+	if act, _ := cl.tick(1000, 5, "live", true, true, true, windowState{fgIsPlayer: true, playerHWND: 777}); act != closeNone {
 		t.Fatalf("the excursion tick acted: %v", act)
 	}
-	if act, _ := cl.tick(1100, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeNone {
-		t.Fatalf("the sustain's first tick acted: %v", act)
+	if act, _ := cl.tick(1100, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777}); act != closeNone {
+		t.Fatalf("the confirm's first tick acted: %v", act)
 	}
 	if ev := suspect.observe(5, cl.suspicion(false), ""); ev != suspectRequested {
 		t.Fatalf("the suspicion event = %v, want requested", ev)
 	}
 	// The player retakes the foreground: evaporation.
-	if act, _ := cl.tick(1500, 5, "live", true, true, true, windowState{fgIsPlayer: true}); act != closeNone {
+	if act, _ := cl.tick(1500, 5, "live", true, true, true, windowState{fgIsPlayer: true, playerHWND: 777}); act != closeNone {
 		t.Fatalf("the evaporation tick acted: %v", act)
 	}
 	if ev := suspect.observe(5, cl.suspicion(false), ""); ev != suspectCancelled {
@@ -561,11 +562,11 @@ func TestBridgeSuspicionEvaporation(t *testing.T) {
 	if c := readBridgeContract(t); c.BridgeHold {
 		t.Fatalf("the evaporation did not clear the hold: %+v", c)
 	}
-	// A fresh editor hold: a fresh sustain (no instant
+	// A fresh editor hold: a fresh confirm (no instant
 	// fire on the evaporated episode's clock) and a
 	// fresh suspicion hold under a new seq.
-	if act, _ := cl.tick(1900, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeNone {
-		t.Fatalf("the fresh sustain's first tick acted: %v (a stale sustain would have fired)", act)
+	if act, _ := cl.tick(1900, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777}); act != closeNone {
+		t.Fatalf("the fresh confirm's first tick acted: %v (a stale confirm would have fired)", act)
 	}
 	if ev := suspect.observe(5, cl.suspicion(false), ""); ev != suspectRequested {
 		t.Fatalf("the fresh suspicion event = %v, want requested", ev)
@@ -573,8 +574,8 @@ func TestBridgeSuspicionEvaporation(t *testing.T) {
 	if c := readBridgeContract(t); c.BridgeHoldSeq != 2 {
 		t.Fatalf("the fresh hold's seq = %d, want 2", c.BridgeHoldSeq)
 	}
-	if act, _ := cl.tick(3200, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeFEC {
-		t.Fatalf("the fresh sustain's completion = %v, want closeFEC (a new episode fires on its own sustain)", act)
+	if act, _ := cl.tick(1900+editorForegroundConfirmMs, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777}); act != closeFEC {
+		t.Fatalf("the fresh confirm's completion = %v, want closeFEC (a new episode fires on its own confirm)", act)
 	}
 }
 
@@ -728,8 +729,8 @@ func TestBridgeMaxHoldDiscipline(t *testing.T) {
 // foreground during the wait — the exit is not
 // standing. The stage evaporates, the cancel clears
 // the contract's hold, and the resumed closer watch
-// restarts its sustain from the new editor hold (no
-// instant re-fire on a stale sustain).
+// restarts its confirm from the new editor hold (no
+// instant re-fire on a stale confirm).
 func TestBridgeStageWiringEvaporation(t *testing.T) {
 	swapBridgeContract(t, bridgeSeed)
 	cl := &closer{}
@@ -748,16 +749,16 @@ func TestBridgeStageWiringEvaporation(t *testing.T) {
 	}
 	// The resumed watch: a non-editor tick acts on
 	// nothing, and a fresh editor hold starts a fresh
-	// sustain (the pre-fire editorSinceMs was reset by
+	// confirm (the pre-fire editorSinceMs was reset by
 	// the non-editor tick, as the closer's law says).
-	if act, _ := cl.tick(fireMs+400, 5, "live", true, true, true, windowState{fgIsPlayer: true}); act != closeNone {
+	if act, _ := cl.tick(fireMs+400, 5, "live", true, true, true, windowState{fgIsPlayer: true, playerHWND: 777}); act != closeNone {
 		t.Fatalf("the resumed non-editor tick acted: %v", act)
 	}
-	if act, _ := cl.tick(fireMs+800, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeNone {
-		t.Fatalf("the fresh sustain's first tick acted: %v", act)
+	if act, _ := cl.tick(fireMs+800, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777}); act != closeNone {
+		t.Fatalf("the fresh confirm's first tick acted: %v", act)
 	}
-	if act, _ := cl.tick(fireMs+800+editorForegroundSustainMs+100, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeFEC {
-		t.Fatalf("the fresh sustain's completion = %v, want closeFEC (a later exit is a new episode)", act)
+	if act, _ := cl.tick(fireMs+800+editorForegroundConfirmMs, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777}); act != closeFEC {
+		t.Fatalf("the fresh confirm's completion = %v, want closeFEC (a later exit is a new episode)", act)
 	}
 }
 
@@ -938,11 +939,11 @@ func TestBridgeRecycleGateAndLatch(t *testing.T) {
 		t.Fatal("no hold wanted anywhere must be clear")
 	}
 	for i, one := range []struct{ a, b, c, d, e bool }{
-		{true, false, false, false, false},  // the contract requests a hold
-		{false, true, false, false, false},  // the stage waits
-		{false, false, true, false, false},  // the stage stands behind a hold
-		{false, false, false, true, false},  // a suspicion hold stands
-		{false, false, false, false, true},  // a load stand stands
+		{true, false, false, false, false}, // the contract requests a hold
+		{false, true, false, false, false}, // the stage waits
+		{false, false, true, false, false}, // the stage stands behind a hold
+		{false, false, false, true, false}, // a suspicion hold stands
+		{false, false, false, false, true}, // a load stand stands
 	} {
 		if bridgeRecycleClear(one.a, one.b, one.c, one.d, one.e) {
 			t.Fatalf("case %d: a wanted hold must defer the recycle", i)
@@ -1003,8 +1004,8 @@ func TestDecideBridgeStart(t *testing.T) {
 		{"no bridge running", nil, nil, nil, req, bridgeStartSpawn},
 		{"unreadable status", nil, []int{99}, nil, req, bridgeStartClear},
 		{"status names a dead pid", st("idle", 55, 0, req), []int{99}, nil, req, bridgeStartClear},
-		{"idle and awake", st("idle", 99, 0, req - 3600000), []int{99}, nil, req, bridgeStartAdopt},
-		{"failed and awake", st("failed", 99, 4, req - 5000), []int{99}, nil, req, bridgeStartAdopt},
+		{"idle and awake", st("idle", 99, 0, req-3600000), []int{99}, nil, req, bridgeStartAdopt},
+		{"failed and awake", st("failed", 99, 4, req-5000), []int{99}, nil, req, bridgeStartAdopt},
 		{"exited word, live process", st("exited", 99, 4, req), []int{99}, nil, req, bridgeStartClear},
 		{"mid-hold, no contract to read", st("holding", 99, 3, req), []int{99}, nil, req + 1000, bridgeStartClear},
 		{"mid-hold, the contract requests another seq", st("holding", 99, 3, req), []int{99}, holdC(4, 0, 0), req + 1000, bridgeStartClear},
@@ -1015,7 +1016,7 @@ func TestDecideBridgeStart(t *testing.T) {
 		{"starting a hold, the return still in flight", st("starting", 99, 3, req), []int{99}, holdC(3, 0, 0), req + 5000, bridgeStartInherit},
 		{"mid-hold, the stamp at the request is not a pass", st("holding", 99, 3, req), []int{99}, holdC(3, req, 0), req + 5000, bridgeStartInherit},
 		{"mid-hold, a written cap outlasts the default bound", st("holding", 99, 3, req), []int{99}, holdC(3, 0, bridgeLoadMaxHoldMs), req + bridgeDefaultMaxHoldMs + bridgeExitHoldGraceMs + 1000, bridgeStartInherit},
-		{"starting, an hour old and unrequested", st("starting", 99, 3, req - 3600000), []int{99}, nil, req, bridgeStartClear},
+		{"starting, an hour old and unrequested", st("starting", 99, 3, req-3600000), []int{99}, nil, req, bridgeStartClear},
 	}
 	for _, tc := range cases {
 		got, pid, why := decideBridgeStart(tc.st, tc.live, tc.c, tc.now)
