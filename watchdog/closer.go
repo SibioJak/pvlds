@@ -142,6 +142,46 @@ import "os"
 //   FIX190 order exactly (interception, rewind, waiting stage,
 //   resumed re-fire, enumeration send).
 //
+//   KEEP FIRING (FIX192, session 588, 2026-12-12): FIX191's
+//   send went out first, +516ms after the editor took the
+//   foreground - and the log answered "acknowledged: false".
+//   VPX died in the same second; the nvram never moved. The
+//   two sessions where a write ever landed (569, 581) had
+//   answered "acknowledged: true" to the same command, sent
+//   ~1.5-2s after the editor appeared. VPX 10.8.0's own
+//   source settles what the ack means: the FrontEndControls
+//   handler sits on the editor frame and replies 1
+//   UNCONDITIONALLY when its thread processes the message -
+//   there is no refusal path. So ack:false never meant
+//   refused; it meant never processed. The send leaf is the
+//   mechanism of the loss: SendMessageTimeout with a 100ms
+//   budget (fecTimeoutMs, closer_windows.go) - one shot, and
+//   in the seconds right after a table closes the editor
+//   thread is busy with the player's teardown, so the
+//   message sits undispatched, the timeout expires, and
+//   the shot is lost. A single shot into a busy thread is
+//   a lost shot. So the fire is no longer a single shot:
+//   while stage 1 stands UNACKNOWLEDGED, every guard tick
+//   re-sends (closeFECRepeat) through the same send-first
+//   road - on any live tick, editor foreground or not,
+//   because the stage-1 pause (the ladder waiting out a
+//   foreground departure) must not starve the repeat: the
+//   external terminator's ~2s window runs regardless of
+//   where the foreground flickers. The handler is
+//   idempotent (an acked shot closes the app; unprocessed
+//   shots simply time out), so the early repeats are
+//   harmless, and the first shot after the editor thread
+//   frees up lands. The grace clock still runs from the
+//   FIRST send: repeats stop at the fecGraceMs boundary
+//   and the ladder then advances exactly as before (the
+//   WM_CLOSE and give-up stages keep their editor-tick
+//   behaviour). The closer learns each send's outcome
+//   through noteFECResult - before FIX192 it never did,
+//   and stage 1 waited out the grace blind. The NC seam
+//   PVLDS_FIX192_NC=singleshot restores the FIX191
+//   behaviour exactly: one send at the fire, no repeats,
+//   the grace from that send.
+//
 // THE LADDER (unchanged from the window-trigger era): (1) the
 // PinSim::FrontEndControls terminate request (published
 // protocol; PinballY's Application.cpp is the reference sender:
@@ -254,6 +294,7 @@ const (
 	closeWMClose                 // send WM_CLOSE to the editor window now
 	closeGiveUp                  // nothing landed; log it and leave VPX alone
 	closeNeverPlayed             // FIX153: the never-played bound fired; send the FEC request now (the ladder then advances exactly as for closeFEC)
+	closeFECRepeat               // FIX192: stage 1 stands unacknowledged; re-send the FEC request now (the repeat road - see the header's KEEP FIRING paragraph)
 )
 
 const (
@@ -307,6 +348,13 @@ func (cl *closer) fireAfterMs() int64 {
 // enumeration send). A var, not a const, so the harness
 // can flip it in-process.
 var fix191BookworkFirst = os.Getenv("PVLDS_FIX191_NC") == "bookworkfirst"
+
+// FIX192 NC seam: PVLDS_FIX192_NC=singleshot restores
+// the FIX191 behaviour exactly (one send at the fire,
+// no repeats, the grace from that send; the ack note
+// still records, inert). A var, not a const, so the
+// harness can flip it in-process.
+var fix192SingleShot = os.Getenv("PVLDS_FIX192_NC") == "singleshot"
 
 // fecTargetCache is the per-session cache of the
 // FrontEndControls target window (FIX191): the editor
@@ -423,6 +471,17 @@ type closer struct {
 	playerGoneSinceMs int64
 	stage             int   // 0 watching, 1 FEC sent, 2 WM_CLOSE sent, 3 gave up
 	actionAtMs        int64 // when the current stage's action went out
+	// FIX192: stage 1's acknowledgement state, fed by
+	// noteFECResult after every send of the episode.
+	// fecAcked latches on the first acknowledged send
+	// and ends the repeat road; fecAttempts counts the
+	// episode's sends (the fire is attempt 1) for the
+	// caller's per-attempt send lines. Both are born
+	// zero with the session and reset where stage 1 is
+	// entered, so an episode always starts
+	// unacknowledged with no attempts.
+	fecAcked    bool
+	fecAttempts int
 	// FIX190: the stage-0 fire's own facts, recorded at the
 	// fire so the caller's log line prints the timing that
 	// actually fired: fireElapsedMs is the elapsed that
@@ -457,6 +516,26 @@ type closer struct {
 // out, far past any hold's safety cap.
 func (cl *closer) suspicion(playerGone bool) bool {
 	return cl.armed && cl.stage == 0 && (cl.editorSinceMs != 0 || playerGone)
+}
+
+// noteFECResult records the outcome of one CLOSE_APP
+// send of the standing stage-1 episode (FIX192): the
+// caller in main.go owns the sends and reports each
+// one's acknowledgement back here - the feedback the
+// closer never had before this round, when stage 1
+// waited out the grace blind. An acknowledged send
+// latches fecAcked and ends the repeat road (tick
+// returns closeFECRepeat only while the episode stands
+// unacknowledged); an unacknowledged one leaves the
+// episode standing for the next tick's repeat. Returns
+// the send's attempt number within the episode (the
+// fire is 1) for the caller's per-attempt send line.
+func (cl *closer) noteFECResult(ack bool) int {
+	cl.fecAttempts++
+	if ack {
+		cl.fecAcked = true
+	}
+	return cl.fecAttempts
 }
 
 // notePush records the session's one-shot focus handoff (the
@@ -567,6 +646,29 @@ func (cl *closer) tick(nowMs int64, sessionID int, state string, alive bool, sig
 		armedNow = true
 	}
 	if cl.armed || cl.stage > 0 {
+		// FIX192: the repeat road. Stage 1 stands and no
+		// send of the episode has been acknowledged: the
+		// close is re-sent on this tick, whatever the
+		// foreground - the editor-foreground gate below
+		// pauses the LADDER (the WM_CLOSE and give-up
+		// stages keep that behaviour, and the grace
+		// boundary below hands the episode back to it),
+		// but it must not starve the repeat: the external
+		// terminator's window runs from the editor's
+		// appearance regardless of where the foreground
+		// flickers, and the editor thread the repeat is
+		// waiting on frees up on its own schedule, not
+		// the foreground's. The grace clock runs from
+		// the FIRST send (actionAtMs, set at the fire):
+		// at the boundary the repeats stop and the
+		// ladder advances on its existing law below.
+		// Stood down whole under the NC seam
+		// (PVLDS_FIX192_NC=singleshot): the single shot
+		// and the blind grace, exactly as FIX191 left
+		// them.
+		if cl.stage == 1 && !cl.fecAcked && !fix192SingleShot && nowMs-cl.actionAtMs < fecGraceMs {
+			return closeFECRepeat, armedNow
+		}
 		// FIX190: the player-gone road. The player window's
 		// absence persisting the confirm span fires the close
 		// on this tick, wherever the foreground lies - the
@@ -579,6 +681,8 @@ func (cl *closer) tick(nowMs int64, sessionID int, state string, alive bool, sig
 		if cl.stage == 0 && !fix190LateClose && cl.playerGoneSinceMs != 0 && nowMs-cl.playerGoneSinceMs >= editorForegroundConfirmMs {
 			cl.stage = 1
 			cl.actionAtMs = nowMs
+			cl.fecAcked = false
+			cl.fecAttempts = 0
 			cl.fireElapsedMs = nowMs - cl.playerGoneSinceMs
 			cl.fireByPlayerGone = true
 			return closeFEC, armedNow
@@ -606,6 +710,8 @@ func (cl *closer) tick(nowMs int64, sessionID int, state string, alive bool, sig
 			if nowMs-cl.editorSinceMs >= cl.fireAfterMs() {
 				cl.stage = 1
 				cl.actionAtMs = nowMs
+				cl.fecAcked = false
+				cl.fecAttempts = 0
 				cl.fireElapsedMs = nowMs - cl.editorSinceMs
 				cl.fireByPlayerGone = false
 				return closeFEC, armedNow
@@ -635,6 +741,8 @@ func (cl *closer) tick(nowMs int64, sessionID int, state string, alive bool, sig
 	if !cl.excursion && !runtimeSighted && ws.fgIsEditor && nowMs-cl.liveSinceMs >= neverPlayedBoundMs {
 		cl.stage = 1
 		cl.actionAtMs = nowMs
+		cl.fecAcked = false
+		cl.fecAttempts = 0
 		return closeNeverPlayed, armedNow
 	}
 	// Unarmed, the editor holding the foreground is the

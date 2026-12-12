@@ -131,7 +131,7 @@ import (
 // session header line alongside the launcher version the
 // contract carries, so a field log names both halves of the
 // pair that produced it.
-const WatchdogVersion = "1.1.76"
+const WatchdogVersion = "1.1.77"
 
 type Contract struct {
 	Version int  `json:"version"`
@@ -391,6 +391,16 @@ func logCloseAppSent(sessionID int, act closeAction, cl *closer, ack bool) {
 	} else {
 		logf("watchdog: session %d: editor has held the foreground for %dms - table exit; sent PinSim::FrontEndControls CLOSE_APP (acknowledged: %v)", sessionID, cl.fireElapsedMs, ack)
 	}
+}
+
+// logCloseAppRepeat writes a FIX192 repeat send's line:
+// the standing episode's send did not land (the editor
+// thread never processed it inside the send's budget),
+// so the close is sent again - the attempt number is
+// the closer's own count for the episode (the fire was
+// attempt 1), and the line carries this attempt's ack.
+func logCloseAppRepeat(sessionID int, attempt int, ack bool) {
+	logf("watchdog: session %d: CLOSE_APP still unacknowledged - send attempt %d; sent PinSim::FrontEndControls CLOSE_APP (acknowledged: %v)", sessionID, attempt, ack)
 }
 
 // lockStandDown leaves a starting watchdog's one
@@ -1589,7 +1599,7 @@ func main() {
 							// so the ladder's grace clock
 							// runs from the real send.
 							fireAct := act
-							runExitFire(func() bool {
+							fireAck := runExitFire(func() bool {
 								ack := closeAppSend(c.GamePID, sessionFECTarget.hwndFor(c.SessionID))
 								logCloseAppSent(c.SessionID, fireAct, &sessionCloser, ack)
 								return ack
@@ -1606,6 +1616,14 @@ func main() {
 									logf("watchdog: session %d: exit detected; CLOSE_APP sent - bridge hold requested (seq %d) for the return", c.SessionID, seq)
 								}
 							})
+							// FIX192: the closer learns the
+							// fire's outcome - an
+							// unacknowledged fire leaves
+							// stage 1 standing on the
+							// repeat road for the ticks
+							// that follow (the switch's
+							// closeFECRepeat case).
+							sessionCloser.noteFECResult(fireAck)
 							act = closeNone
 						} else {
 							// NC seam (PVLDS_FIX191_NC=bookworkfirst):
@@ -1675,17 +1693,43 @@ func main() {
 					// The ungated road (no bridge bookkeeping
 					// in front of it): the send is the tick's
 					// act here too — FIX191's cached-handle
-					// send, the standing send line.
+					// send, the standing send line. FIX192:
+					// the closer learns the outcome (an
+					// unacknowledged send leaves the repeat
+					// road standing).
 					ack := closeAppSend(c.GamePID, sessionFECTarget.hwndFor(c.SessionID))
 					logCloseAppSent(c.SessionID, act, &sessionCloser, ack)
+					sessionCloser.noteFECResult(ack)
 				case closeNeverPlayed:
 					// FIX153: the never-played bound - the
 					// table failed into its editor and no
 					// play ever latched. The same orderly
 					// request; when VPX dies the death path
-					// below relaunches the launcher.
+					// below relaunches the launcher. FIX192:
+					// the bound enters the same stage 1, so
+					// its send is noted the same way and
+					// the repeat road covers it uniformly.
 					ack := closeAppSend(c.GamePID, sessionFECTarget.hwndFor(c.SessionID))
 					logCloseAppSent(c.SessionID, act, &sessionCloser, ack)
+					sessionCloser.noteFECResult(ack)
+				case closeFECRepeat:
+					// FIX192: stage 1 stands unacknowledged
+					// - the fire's shot (and any repeats
+					// since) timed out against the editor
+					// thread's teardown work and was lost.
+					// Send again, through the same FIX191
+					// road (the cached handle first, the
+					// enumeration fallback), and note the
+					// outcome: an ack ends the repeats,
+					// another miss leaves the road standing
+					// for the next tick, until the grace
+					// boundary hands the episode back to
+					// the ladder. No bridge bookkeeping
+					// rides a repeat: the stage already
+					// stands adopted from the fire.
+					ack := closeAppSend(c.GamePID, sessionFECTarget.hwndFor(c.SessionID))
+					attempt := sessionCloser.noteFECResult(ack)
+					logCloseAppRepeat(c.SessionID, attempt, ack)
 				case closeWMClose:
 					ok := sendEditorClose(ws.editorHWND)
 					logf("watchdog: session %d: VPX still open after the FrontEndControls request; sent WM_CLOSE to the editor window (posted: %v)", c.SessionID, ok)

@@ -86,6 +86,24 @@ func arm(t *testing.T, c *closer, session int, atMs int64) {
 	}
 }
 
+// wantFireThenRepeats asserts the action stream a drive
+// that crosses a fire produces under FIX192: the fire
+// itself, then a repeat on every later tick inside the
+// grace. drive never notes a send's result back, so the
+// episode stands unacknowledged throughout - main.go's
+// shape exactly when no send has landed.
+func wantFireThenRepeats(t *testing.T, got []closeAction, repeats int) {
+	t.Helper()
+	if len(got) != repeats+1 || got[0] != closeFEC {
+		t.Fatalf("actions = %v, want the fire then %d repeats", got, repeats)
+	}
+	for _, a := range got[1:] {
+		if a != closeFECRepeat {
+			t.Fatalf("actions = %v, want repeats after the fire", got)
+		}
+	}
+}
+
 // The arm latches on the excursion tick, the confirm runs on
 // elapsed time, and the close fires at editorForegroundConfirmMs
 // after the editor foreground begins - not a tick inside it
@@ -259,18 +277,38 @@ func TestDetectorLoadingNoWitnessNoLatch(t *testing.T) {
 
 // The ladder still escalates on elapsed time (FEC, +4s WM_CLOSE,
 // +12s give up, exactly once), and a foreground departure
-// mid-ladder pauses it instead of advancing it: the stages only
-// advance while the editor holds the foreground.
+// mid-ladder pauses the ESCALATION instead of advancing it:
+// the WM_CLOSE and give-up stages only advance while the
+// editor holds the foreground. (FIX192 re-pin: the away
+// stretch is no longer silent - the stage-1 repeat road
+// fires there, on any foreground, until the grace boundary.
+// A repeat is not an escalation: it is the same stage-1
+// send again, and the escalation still waits for the
+// editor's return, as the second half of this leg pins.)
 func TestDetectorEscalatesPausesAndGivesUpOnce(t *testing.T) {
 	c := &closer{}
 	arm(t, c, 1, 0)
 	drive(c, 1, 100, int(editorForegroundConfirmMs/100), 100, fgEditor) // confirm runs
 	got, _ := drive(c, 1, 100+editorForegroundConfirmMs, 1, 100, fgEditor)
-	if len(got) != 1 || got[0] != closeFEC { // FEC at the confirm boundary
+	if len(got) != 1 || got[0] != closeFEC { // FEC at the confirm boundary (t=500)
 		t.Fatalf("expected FEC, got %v", got)
 	}
-	// Foreground leaves for a long stretch: no escalation.
-	if got, _ := drive(c, 1, 200+editorForegroundConfirmMs, 100, 100, fgPlayer); len(got) != 0 {
+	// Foreground leaves for a long stretch. Inside the
+	// grace (the fire's +4s, to t=4500) every away tick
+	// carries a repeat - the pause does not starve it.
+	if got, _ := drive(c, 1, 200+editorForegroundConfirmMs, 39, 100, fgPlayer); len(got) != 39 {
+		t.Fatalf("expected a repeat on every away tick inside the grace, got %v", got)
+	} else {
+		for _, a := range got {
+			if a != closeFECRepeat {
+				t.Fatalf("the away stretch escalated inside the grace: %v", got)
+			}
+		}
+	}
+	// Past the grace boundary the repeats stop too, and
+	// the ladder simply waits: no escalation while the
+	// foreground is away.
+	if got, _ := drive(c, 1, 4500, 61, 100, fgPlayer); len(got) != 0 {
 		t.Fatalf("ladder advanced while the foreground was away: %v", got)
 	}
 	// The editor state returns; the grace is long past, so the
@@ -307,8 +345,13 @@ func TestDetectorPushGuard(t *testing.T) {
 	if !c.armed {
 		t.Fatalf("the push revoked a latched arm")
 	}
-	if got, _ := drive(c, 1, 200, 13, 100, fgEditor); len(got) != 1 || got[0] != closeFEC {
+	// The fire lands at the confirm (t=600); the drive's
+	// remaining ticks carry FIX192's repeats (the episode
+	// stands unacknowledged - drive notes no result).
+	if got, _ := drive(c, 1, 200, 13, 100, fgEditor); len(got) == 0 || got[0] != closeFEC {
 		t.Fatalf("pre-push arm did not survive the push: %v", got)
+	} else {
+		wantFireThenRepeats(t, got, 8)
 	}
 
 	// The strict sequence: push recorded first, then the
@@ -327,10 +370,13 @@ func TestDetectorPushGuard(t *testing.T) {
 		t.Fatalf("fired without a post-push excursion: %v", got)
 	}
 	// Play takes the foreground at a tick after the push:
-	// arms now, and the landing after it fires.
+	// arms now, and the landing after it fires (then the
+	// FIX192 repeats, as above).
 	arm(t, c2, 1, 4200)
-	if got, _ := drive(c2, 1, 4300, 13, 100, fgEditor); len(got) != 1 || got[0] != closeFEC {
+	if got, _ := drive(c2, 1, 4300, 13, 100, fgEditor); len(got) == 0 || got[0] != closeFEC {
 		t.Fatalf("expected FEC after the post-push arm + sustain, got %v", got)
+	} else {
+		wantFireThenRepeats(t, got, 8)
 	}
 }
 
@@ -434,8 +480,19 @@ func TestFix153EditorLandingBound(t *testing.T) {
 	}
 	// The ladder completes unarmed: WM_CLOSE after the FEC
 	// grace, the give-up after its window, then silence.
-	if got, _ := drive(c, 1, 120400, 9, 400, landing); len(got) != 0 {
-		t.Fatalf("escalated inside the grace: %v", got)
+	// (FIX192 re-pin: the grace itself now carries the
+	// repeat road - the bound's send stands unacknowledged
+	// here, so every grace tick re-sends; the escalation
+	// still waits out the full grace, as the next drive
+	// pins.)
+	if got, _ := drive(c, 1, 120400, 9, 400, landing); len(got) != 9 {
+		t.Fatalf("expected a repeat on every grace tick, got %v", got)
+	} else {
+		for _, a := range got {
+			if a != closeFECRepeat {
+				t.Fatalf("escalated inside the grace: %v", got)
+			}
+		}
 	}
 	if got, _ := drive(c, 1, 124000, 1, 400, landing); len(got) != 1 || got[0] != closeWMClose {
 		t.Fatalf("expected WM_CLOSE after the grace, got %v", got)
@@ -499,8 +556,13 @@ func TestDetectorBoundsAndNewSession(t *testing.T) {
 		t.Fatalf("session 2 inherited session 1's arm (arms=%d, actions=%v)", arms, got)
 	}
 	arm(t, c, 2, 160000)
-	if got, _ := drive(c, 2, 160100, 13, 100, fgEditor); len(got) != 1 || got[0] != closeFEC {
+	// Session 2 fires on its own arm (then FIX192's
+	// repeats - the fresh episode stands unacknowledged,
+	// nothing inherited from session 1's ack state).
+	if got, _ := drive(c, 2, 160100, 13, 100, fgEditor); len(got) == 0 || got[0] != closeFEC {
 		t.Fatalf("session 2 did not fire on its own arm + sustain: %v", got)
+	} else {
+		wantFireThenRepeats(t, got, 8)
 	}
 }
 
@@ -740,6 +802,252 @@ func TestFix191FECTargetCache(t *testing.T) {
 	cache.note(6, 999)
 	if got := cache.hwndFor(5); got != 0 {
 		t.Fatalf("the old session read the new session's handle: %d", got)
+	}
+}
+
+// ---- FIX192 legs: keep firing (the repeat road - one
+// 100ms shot into the busy editor thread is a lost shot,
+// so stage 1 re-sends until the ack or the grace). ----
+
+// fecScript is a scripted send discipline for the FIX192
+// legs: the cached-window leaf answers from the script,
+// one entry per send attempt (the last entry repeats),
+// and the enumeration leaf never acks behind it - so an
+// attempt's ack is exactly the script's entry for it,
+// and n counts the attempts (one closeAppSend each).
+type fecScript struct {
+	acks []bool
+	n    int
+}
+
+func (s *fecScript) install(t *testing.T) {
+	t.Helper()
+	wasTo, wasAll := fecSendTo, fecSendAll
+	fecSendTo = func(uintptr) bool {
+		s.n++
+		i := s.n - 1
+		if i >= len(s.acks) {
+			i = len(s.acks) - 1
+		}
+		return s.acks[i]
+	}
+	fecSendAll = func(int) bool { return false }
+	t.Cleanup(func() { fecSendTo, fecSendAll = wasTo, wasAll })
+}
+
+// tickSend ticks the closer once on a scripted live tick
+// and, when the tick orders a send (the fire, a repeat,
+// the never-played bound), performs it the way main.go
+// does - through sendCloseApp with the session's cached
+// handle - and notes the outcome back into the closer.
+// Returns the action and the send's attempt number (0
+// when the tick ordered no send).
+func tickSend(c *closer, nowMs int64, in tickIn) (closeAction, int) {
+	ws := windowState{fgIsEditor: in.fgEd, fgIsPlayer: in.fgPlayer, editorHWND: 99, playerHWND: 777}
+	if in.playerGone {
+		ws.playerHWND = 0
+	}
+	act, _ := c.tick(nowMs, 1, in.state, in.alive, in.sighted, in.runtime, ws)
+	if act == closeFEC || act == closeFECRepeat || act == closeNeverPlayed {
+		return act, c.noteFECResult(sendCloseApp(4242, 99))
+	}
+	return act, 0
+}
+
+// FIX192 leg (repeat until ack): the sends answer miss,
+// miss, hit - exactly three sends go out, each noted
+// with its attempt number (the numbers the per-attempt
+// send lines carry), and the ack stops the repeats: the
+// ticks after it are silent until the ladder's own
+// escalation at the grace.
+func TestFix192RepeatUntilAck(t *testing.T) {
+	script := &fecScript{acks: []bool{false, false, true}}
+	script.install(t)
+	c := &closer{}
+	arm(t, c, 1, 0)
+	if act, _ := tickSend(c, 1000, fgEditor); act != closeNone {
+		t.Fatalf("the suspicion tick acted: %v", act)
+	}
+	// The fire (attempt 1, missed), then a repeat per
+	// tick: attempt 2 missed, attempt 3 acked.
+	if act, att := tickSend(c, 1400, fgEditor); act != closeFEC || att != 1 {
+		t.Fatalf("the fire = (%v, attempt %d), want (closeFEC, 1)", act, att)
+	}
+	if act, att := tickSend(c, 1800, fgEditor); act != closeFECRepeat || att != 2 {
+		t.Fatalf("the first repeat = (%v, attempt %d), want (closeFECRepeat, 2)", act, att)
+	}
+	if act, att := tickSend(c, 2200, fgEditor); act != closeFECRepeat || att != 3 {
+		t.Fatalf("the second repeat = (%v, attempt %d), want (closeFECRepeat, 3)", act, att)
+	}
+	if !c.fecAcked {
+		t.Fatal("the third send's ack was not recorded")
+	}
+	// No fourth send, ever: the rest of the grace is
+	// silent, and the ladder escalates at the grace as
+	// it does after any ack.
+	for now := int64(2600); now < 1400+fecGraceMs; now += 400 {
+		if act, _ := tickSend(c, now, fgEditor); act != closeNone {
+			t.Fatalf("acted after the ack at %d: %v", now, act)
+		}
+	}
+	if script.n != 3 {
+		t.Fatalf("sends = %d, want exactly 3", script.n)
+	}
+	if act, _ := tickSend(c, 1400+fecGraceMs, fgEditor); act != closeWMClose {
+		t.Fatalf("at the grace after the ack = %v, want closeWMClose", act)
+	}
+	if script.n != 3 {
+		t.Fatalf("the escalation sent again: %d sends", script.n)
+	}
+}
+
+// FIX192 leg (first-shot ack): a fire that lands at
+// once never repeats - the whole grace passes with no
+// second send, and the ladder completes exactly as it
+// did before the repeat road existed.
+func TestFix192AckOnFirstShotNoRepeat(t *testing.T) {
+	script := &fecScript{acks: []bool{true}}
+	script.install(t)
+	c := &closer{}
+	arm(t, c, 1, 0)
+	if act, _ := tickSend(c, 1000, fgEditor); act != closeNone {
+		t.Fatalf("the suspicion tick acted: %v", act)
+	}
+	if act, att := tickSend(c, 1400, fgEditor); act != closeFEC || att != 1 {
+		t.Fatalf("the fire = (%v, attempt %d), want (closeFEC, 1)", act, att)
+	}
+	for now := int64(1800); now < 1400+fecGraceMs; now += 400 {
+		if act, _ := tickSend(c, now, fgEditor); act != closeNone {
+			t.Fatalf("repeated after a first-shot ack at %d: %v", now, act)
+		}
+	}
+	if script.n != 1 {
+		t.Fatalf("sends = %d, want exactly 1", script.n)
+	}
+	if act, _ := tickSend(c, 1400+fecGraceMs, fgEditor); act != closeWMClose {
+		t.Fatalf("at the grace = %v, want closeWMClose", act)
+	}
+	if act, _ := tickSend(c, 1400+fecGraceMs+closeGiveUpMs, fgEditor); act != closeGiveUp {
+		t.Fatalf("at the give-up = %v, want closeGiveUp", act)
+	}
+	if script.n != 1 {
+		t.Fatalf("the ladder sent again: %d sends", script.n)
+	}
+}
+
+// FIX192 leg (no ack, and the grace's clock): with no
+// ack ever, the repeats run on every tick up to the
+// fecGraceMs boundary and stop there - and the boundary
+// is measured from the FIRST send (the fire at 1400),
+// not from any repeat: the WM_CLOSE lands at
+// fire+fecGraceMs, though the last repeat went out one
+// tick before it.
+func TestFix192RepeatsUntilGraceFromFirstSend(t *testing.T) {
+	script := &fecScript{acks: []bool{false}}
+	script.install(t)
+	c := &closer{}
+	arm(t, c, 1, 0)
+	if act, _ := tickSend(c, 1000, fgEditor); act != closeNone {
+		t.Fatalf("the suspicion tick acted: %v", act)
+	}
+	if act, att := tickSend(c, 1400, fgEditor); act != closeFEC || att != 1 {
+		t.Fatalf("the fire = (%v, attempt %d), want (closeFEC, 1)", act, att)
+	}
+	// Repeats at +400 .. +3600 (attempts 2..10).
+	for i, now := 2, int64(1800); now < 1400+fecGraceMs; i, now = i+1, now+400 {
+		if act, att := tickSend(c, now, fgEditor); act != closeFECRepeat || att != i {
+			t.Fatalf("the repeat at %d = (%v, attempt %d), want (closeFECRepeat, %d)", now, act, att, i)
+		}
+	}
+	if script.n != 10 {
+		t.Fatalf("sends inside the grace = %d, want 10 (the fire + 9 repeats)", script.n)
+	}
+	// The boundary tick: no eleventh send - the ladder
+	// advances instead, on the first send's clock.
+	if act, att := tickSend(c, 1400+fecGraceMs, fgEditor); act != closeWMClose || att != 0 {
+		t.Fatalf("at the boundary = (%v, attempt %d), want (closeWMClose, 0)", act, att)
+	}
+	if script.n != 10 {
+		t.Fatalf("a send escaped past the boundary: %d", script.n)
+	}
+}
+
+// FIX192 leg (the pause does not starve the repeat):
+// with the fire missed, the foreground LEAVES the
+// editor - the player retakes it, then a bystander
+// holds it - and the repeats still fire on those
+// ticks. The ladder's pause is untouched by this: it
+// governs the escalation stages, and once the ack
+// lands the away ticks go silent again.
+func TestFix192RepeatFiresOffEditor(t *testing.T) {
+	script := &fecScript{acks: []bool{false, false, true}}
+	script.install(t)
+	c := &closer{}
+	arm(t, c, 1, 0)
+	if act, _ := tickSend(c, 1000, fgEditor); act != closeNone {
+		t.Fatalf("the suspicion tick acted: %v", act)
+	}
+	if act, att := tickSend(c, 1400, fgEditor); act != closeFEC || att != 1 {
+		t.Fatalf("the fire = (%v, attempt %d), want (closeFEC, 1)", act, att)
+	}
+	// The player retakes the foreground: the ladder
+	// would pause here - the repeat does not.
+	if act, att := tickSend(c, 1800, fgPlayer); act != closeFECRepeat || att != 2 {
+		t.Fatalf("the repeat on the player tick = (%v, attempt %d), want (closeFECRepeat, 2)", act, att)
+	}
+	// A bystander foreground (neither editor nor
+	// player): the repeat fires there too, and lands.
+	fgOther := tickIn{state: "live", alive: true, sighted: true}
+	if act, att := tickSend(c, 2200, fgOther); act != closeFECRepeat || att != 3 {
+		t.Fatalf("the repeat on the bystander tick = (%v, attempt %d), want (closeFECRepeat, 3)", act, att)
+	}
+	// Acked: the away ticks are silent again - no
+	// repeat, and no escalation off the editor either.
+	if act, _ := tickSend(c, 2600, fgPlayer); act != closeNone {
+		t.Fatalf("acted on the away tick after the ack: %v", act)
+	}
+	if script.n != 3 {
+		t.Fatalf("sends = %d, want exactly 3", script.n)
+	}
+}
+
+// FIX192 leg (the NC seam): PVLDS_FIX192_NC=singleshot's
+// in-process twin - with the seam flipped, the fire is
+// a single shot again: no repeat on any tick, editor
+// or away, and the ladder advances on that one send's
+// grace exactly as FIX191 left it. (Run under the env
+// seam, the repeat legs above fail by name and this
+// one passes.)
+func TestFix192SingleShotRestoresOneSend(t *testing.T) {
+	was := fix192SingleShot
+	fix192SingleShot = true
+	defer func() { fix192SingleShot = was }()
+
+	script := &fecScript{acks: []bool{false}}
+	script.install(t)
+	c := &closer{}
+	arm(t, c, 1, 0)
+	if act, _ := tickSend(c, 1000, fgEditor); act != closeNone {
+		t.Fatalf("the suspicion tick acted: %v", act)
+	}
+	if act, att := tickSend(c, 1400, fgEditor); act != closeFEC || att != 1 {
+		t.Fatalf("the fire = (%v, attempt %d), want (closeFEC, 1)", act, att)
+	}
+	// The whole grace, on editor and away ticks alike:
+	// silence - the single shot stands alone.
+	for now := int64(1800); now < 1400+fecGraceMs; now += 400 {
+		if act, _ := tickSend(c, now, fgEditor); act != closeNone {
+			t.Fatalf("repeated under NC at %d: %v", now, act)
+		}
+		if act, _ := tickSend(c, now+200, fgPlayer); act != closeNone {
+			t.Fatalf("repeated under NC on the away tick at %d: %v", now+200, act)
+		}
+	}
+	if script.n != 1 {
+		t.Fatalf("sends under NC = %d, want exactly 1", script.n)
+	}
+	if act, _ := tickSend(c, 1400+fecGraceMs, fgEditor); act != closeWMClose {
+		t.Fatalf("at the grace under NC = %v, want closeWMClose", act)
 	}
 }
 

@@ -444,6 +444,117 @@ func TestFix191StageWiringSendFirst(t *testing.T) {
 	}
 }
 
+// Leg (the wiring, FIX192): the repeat road over the
+// same real closer / stage / contract wiring. The fire
+// MISSES this time (the editor thread never processed
+// it), the miss is noted back, and the next tick's
+// repeat sends again through the same send-first road —
+// while the adopted stage stands exactly as the fire
+// left it: same seq in the stage and the contract (no
+// new hold request rides a repeat), the suspicion
+// tracker already taken, and the closer's stage and
+// clock unmoved, so the grace still runs from the
+// first send.
+func TestFix192WiringRepeatStandsAdopted(t *testing.T) {
+	swapBridgeContract(t, bridgeSeed)
+	cl := &closer{}
+	var suspect bridgeSuspect
+	var stage bridgeStage
+	var cache fecTargetCache
+
+	var sendTo []uintptr
+	stageSeqAtRepeat, contractSeqAtRepeat := int64(-1), int64(-1)
+	wasTo, wasAll := fecSendTo, fecSendAll
+	fecSendTo = func(hwnd uintptr) bool {
+		sendTo = append(sendTo, hwnd)
+		if len(sendTo) == 2 {
+			// The repeat's send: read the stage's and
+			// the contract's seq as they stand NOW.
+			stageSeqAtRepeat = stage.seq
+			contractSeqAtRepeat = readBridgeContract(t).BridgeHoldSeq
+			return true
+		}
+		return false
+	}
+	fecSendAll = func(int) bool { return false }
+	defer func() { fecSendTo, fecSendAll = wasTo, wasAll }()
+
+	// The excursion and the suspicion, as in the FIX191
+	// wiring leg.
+	cache.note(5, 4242)
+	if act, _ := cl.tick(1000, 5, "live", true, true, true, windowState{fgIsPlayer: true, playerHWND: 777}); act != closeNone {
+		t.Fatalf("the excursion tick acted: %v", act)
+	}
+	if ev := suspect.observe(5, cl.suspicion(false), ""); ev != suspectNone {
+		t.Fatalf("the excursion tick's suspicion event = %v, want none", ev)
+	}
+	cache.note(5, 4242)
+	if act, _ := cl.tick(1100, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777}); act != closeNone {
+		t.Fatalf("the confirm's first tick acted: %v", act)
+	}
+	if ev := suspect.observe(5, cl.suspicion(false), ""); ev != suspectRequested {
+		t.Fatalf("the suspicion event = %v, want requested", ev)
+	}
+	// The fire: the send goes first and MISSES; the
+	// bookkeeping adopts the hold standing-only; the
+	// miss is noted back into the closer.
+	fireMs := int64(1100) + editorForegroundConfirmMs
+	cache.note(5, 4242)
+	act, _ := cl.tick(fireMs, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777})
+	if act != closeFEC {
+		t.Fatalf("the confirm's completion = %v, want closeFEC", act)
+	}
+	ack := runExitFire(func() bool {
+		return closeAppSend(555, cache.hwndFor(5))
+	}, func() {
+		seq := suspect.take(5)
+		if seq == 0 {
+			seq = requestBridgeHold("")
+		}
+		stage.beginStanding(5, seq)
+	})
+	if ack {
+		t.Fatal("the fire's send acked - this leg needs the miss")
+	}
+	if att := cl.noteFECResult(ack); att != 1 {
+		t.Fatalf("the fire's attempt number = %d, want 1", att)
+	}
+	// The next tick: the repeat. It sends through the
+	// same road (the cached handle) and lands.
+	act, _ = cl.tick(fireMs+400, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777})
+	if act != closeFECRepeat {
+		t.Fatalf("the tick after the missed fire = %v, want closeFECRepeat", act)
+	}
+	ack = closeAppSend(555, cache.hwndFor(5))
+	if !ack {
+		t.Fatal("the repeat's send did not ack")
+	}
+	if att := cl.noteFECResult(ack); att != 2 {
+		t.Fatalf("the repeat's attempt number = %d, want 2", att)
+	}
+	if len(sendTo) != 2 || sendTo[0] != 4242 || sendTo[1] != 4242 {
+		t.Fatalf("the sends went to %v, want the cached handle twice", sendTo)
+	}
+	// The repeat rode over the adopted stage without
+	// touching it: the stage's seq and the contract's
+	// seq at the repeat's send are the fire's own.
+	if stageSeqAtRepeat != 1 || contractSeqAtRepeat != 1 {
+		t.Fatalf("at the repeat: stage seq %d, contract seq %d, want the adopted 1 / 1 (a new request would have moved them)", stageSeqAtRepeat, contractSeqAtRepeat)
+	}
+	if !stage.standing || stage.waiting {
+		t.Fatalf("the stage = %+v, want standing and not waiting", stage)
+	}
+	// The closer kept the fire's stage and clock
+	// through the repeat: the grace runs from the
+	// first send, and the ladder proves it.
+	if cl.stage != 1 || cl.actionAtMs != fireMs {
+		t.Fatalf("the repeat moved the closer: stage %d, actionAtMs %d, want 1 / %d", cl.stage, cl.actionAtMs, fireMs)
+	}
+	if act, _ := cl.tick(fireMs+fecGraceMs, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777}); act != closeWMClose {
+		t.Fatalf("at the FEC grace = %v, want closeWMClose", act)
+	}
+}
+
 // ---- FIX175 legs: warm spawn, the suspicion stage,
 // the load cover, and the diag mode seams. (FIX178
 // moves the load cover's request to launch — the
