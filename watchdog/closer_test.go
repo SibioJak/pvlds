@@ -592,6 +592,157 @@ func TestFix190PlayerGoneFiresWhenPersisted(t *testing.T) {
 	}
 }
 
+// ---- FIX191 legs: send first (the fire tick's act
+// order, the cached FEC handle, the fallback). ----
+
+// fakeFECLeaves swaps the send leaves for recorders and
+// restores them after the test. toAck / allAck are the
+// acks the fakes return.
+func fakeFECLeaves(t *testing.T, toAck, allAck bool) (to *[]uintptr, all *[]int) {
+	t.Helper()
+	toCalls := &[]uintptr{}
+	allCalls := &[]int{}
+	wasTo, wasAll := fecSendTo, fecSendAll
+	fecSendTo = func(hwnd uintptr) bool {
+		*toCalls = append(*toCalls, hwnd)
+		return toAck
+	}
+	fecSendAll = func(gamePID int) bool {
+		*allCalls = append(*allCalls, gamePID)
+		return allAck
+	}
+	t.Cleanup(func() { fecSendTo, fecSendAll = wasTo, wasAll })
+	return toCalls, allCalls
+}
+
+// FIX191 leg (the order): on the fire tick the send is
+// the FIRST act and the bookkeeping follows — the order
+// runExitFire owns and main.go's fire branch rides. (Run
+// under PVLDS_FIX191_NC=bookworkfirst this leg fails by
+// name: the seam restores the bookkeeping-first order,
+// and TestFix191BookworkFirstRestoresOrder pins it.)
+func TestFix191SendFirstOrder(t *testing.T) {
+	var order []string
+	ack := runExitFire(func() bool {
+		order = append(order, "send")
+		return true
+	}, func() {
+		order = append(order, "bookwork")
+	})
+	if !ack {
+		t.Fatal("runExitFire lost the send's ack")
+	}
+	if len(order) != 2 || order[0] != "send" || order[1] != "bookwork" {
+		t.Fatalf("the fire tick's order = %v, want [send bookwork]", order)
+	}
+}
+
+// FIX191 leg (the NC seam): PVLDS_FIX191_NC=bookworkfirst's
+// in-process twin — with the seam flipped, the order is
+// FIX190's exactly (bookkeeping before the send), and
+// the fire tick's send is the plain enumeration send:
+// the cached handle is never consulted.
+func TestFix191BookworkFirstRestoresOrder(t *testing.T) {
+	was := fix191BookworkFirst
+	fix191BookworkFirst = true
+	defer func() { fix191BookworkFirst = was }()
+
+	var order []string
+	runExitFire(func() bool {
+		order = append(order, "send")
+		return false
+	}, func() {
+		order = append(order, "bookwork")
+	})
+	if len(order) != 2 || order[0] != "bookwork" || order[1] != "send" {
+		t.Fatalf("the NC fire tick's order = %v, want [bookwork send]", order)
+	}
+	toCalls, allCalls := fakeFECLeaves(t, true, true)
+	if !closeAppSend(4242, 777) {
+		t.Fatal("the NC send lost the enumeration ack")
+	}
+	if len(*toCalls) != 0 {
+		t.Fatalf("the NC send consulted the cached handle: %v", *toCalls)
+	}
+	if len(*allCalls) != 1 || (*allCalls)[0] != 4242 {
+		t.Fatalf("the NC send = %v, want the enumeration send for pid 4242", *allCalls)
+	}
+}
+
+// FIX191 leg (the cached handle): with a cached target
+// standing, the fire tick's send goes to THAT window —
+// one message, no enumeration — and its ack is the
+// send's answer.
+func TestFix191CachedHandleSend(t *testing.T) {
+	toCalls, allCalls := fakeFECLeaves(t, true, false)
+	if !sendCloseApp(4242, 777) {
+		t.Fatal("the cached send's ack was lost")
+	}
+	if len(*toCalls) != 1 || (*toCalls)[0] != 777 {
+		t.Fatalf("the cached send went to %v, want [777]", *toCalls)
+	}
+	if len(*allCalls) != 0 {
+		t.Fatalf("the enumeration send ran behind an acked cached send: %v", *allCalls)
+	}
+}
+
+// FIX191 leg (the fallback): an empty cache takes the
+// enumeration road untouched, and a cached window that
+// does not ack falls back to it — the worst case is
+// today's send plus the one refused message.
+func TestFix191SendFallback(t *testing.T) {
+	toCalls, allCalls := fakeFECLeaves(t, false, true)
+	if !sendCloseApp(4242, 0) {
+		t.Fatal("the empty-cache send lost the enumeration ack")
+	}
+	if len(*toCalls) != 0 {
+		t.Fatalf("an empty cache still sent to a window: %v", *toCalls)
+	}
+	if len(*allCalls) != 1 {
+		t.Fatalf("the empty-cache send = %v, want one enumeration send", *allCalls)
+	}
+	if !sendCloseApp(4242, 777) {
+		t.Fatal("the fallback send lost the enumeration ack")
+	}
+	if len(*toCalls) != 1 || (*toCalls)[0] != 777 {
+		t.Fatalf("the refused cached send went to %v, want [777]", *toCalls)
+	}
+	if len(*allCalls) != 2 {
+		t.Fatalf("the fallback = %v enumeration sends, want 2", *allCalls)
+	}
+}
+
+// FIX191 leg (the cache): the handle is the session's
+// own — a zero reading never erases a standing handle,
+// a fresh reading replaces it, another session reads
+// nothing, and a new session's cache starts empty.
+func TestFix191FECTargetCache(t *testing.T) {
+	var cache fecTargetCache
+	cache.note(5, 777)
+	if got := cache.hwndFor(5); got != 777 {
+		t.Fatalf("the cached handle = %d, want 777", got)
+	}
+	cache.note(5, 0)
+	if got := cache.hwndFor(5); got != 777 {
+		t.Fatalf("a zero reading erased the handle: %d", got)
+	}
+	cache.note(5, 888)
+	if got := cache.hwndFor(5); got != 888 {
+		t.Fatalf("the refreshed handle = %d, want 888", got)
+	}
+	if got := cache.hwndFor(6); got != 0 {
+		t.Fatalf("another session read a handle: %d", got)
+	}
+	cache.note(6, 0)
+	if got := cache.hwndFor(6); got != 0 {
+		t.Fatalf("the new session's cache is not empty: %d", got)
+	}
+	cache.note(6, 999)
+	if got := cache.hwndFor(5); got != 0 {
+		t.Fatalf("the old session read the new session's handle: %d", got)
+	}
+}
+
 // FIX190 leg (the NC seam): PVLDS_FIX190_NC=lateclose's
 // in-process twin - with the seam flipped, the judgement
 // is the pre-FIX190 one exactly: no fire at the confirm,

@@ -80,6 +80,17 @@ func allTopWindows(gamePID int) []uintptr {
 	return out
 }
 
+// sendFECToWindow delivers the CLOSE_APP request to one
+// window and reports its acknowledgement (a reply of 1:
+// the application accepts and will close).
+func sendFECToWindow(hwnd uintptr, msg uintptr) bool {
+	var result uintptr
+	r, _, _ := procSendMessageTimeoutW.Call(hwnd, msg,
+		fecCloseAppParam, 0, smtoAbortIfHung, fecTimeoutMs,
+		uintptr(unsafe.Pointer(&result)))
+	return r != 0 && result == 1
+}
+
 // sendFrontEndControlsClose asks the game process to close itself
 // via the PinSim::FrontEndControls protocol: the registered message
 // with wParam CLOSE_APP (2), sent to each of the process's windows
@@ -95,15 +106,27 @@ func sendFrontEndControlsClose(gamePID int) bool {
 		return false
 	}
 	for _, hwnd := range allTopWindows(gamePID) {
-		var result uintptr
-		r, _, _ := procSendMessageTimeoutW.Call(hwnd, msg,
-			fecCloseAppParam, 0, smtoAbortIfHung, fecTimeoutMs,
-			uintptr(unsafe.Pointer(&result)))
-		if r != 0 && result == 1 {
+		if sendFECToWindow(hwnd, msg) {
 			return true
 		}
 	}
 	return false
+}
+
+// sendFrontEndControlsCloseTo is FIX191's cached-handle
+// send: the same request to the ONE window the session's
+// snapshots resolved as the editor frame (closer.go's
+// fecTargetCache) — no enumeration on the fire tick.
+// Returns the window's acknowledgement; any non-ack is
+// the caller's cue to fall back to the enumeration send.
+func sendFrontEndControlsCloseTo(hwnd uintptr) bool {
+	closeSendMu.Lock()
+	defer closeSendMu.Unlock()
+	msg := frontEndControlsMsgID()
+	if msg == 0 || hwnd == 0 {
+		return false
+	}
+	return sendFECToWindow(hwnd, msg)
 }
 
 // sendEditorClose posts WM_CLOSE to the editor main window - the

@@ -6,12 +6,12 @@ package main
 // hold request / holding read / cancel against a fake
 // bridge status file, the front stage's poll law, the
 // gate's enablement law (the bridge=off NC seam), and
-// a wiring leg that drives the real closer and the
-// real stage through the main loop's exact sequence —
-// the hold requested BEFORE the CLOSE_APP send, the
-// holding wait honoured, the timeout proceeding, and
-// the cancel on the exit's evaporation (the session
-// re-arms).
+// wiring legs that drive the real closer and the real
+// stage through the main loop's sequence. (FIX191: the
+// hold-before-send wiring legs now pin the NC seam's
+// restored order — PVLDS_FIX191_NC=bookworkfirst — and
+// TestFix191StageWiringSendFirst pins the shipping
+// order: the send first, the stage standing-only.)
 
 import (
 	"encoding/json"
@@ -256,17 +256,24 @@ func fireCloser(t *testing.T, cl *closer, sessionID int) int64 {
 	return fireMs
 }
 
-// Leg (the wiring): the main loop's exact sequence
-// over the real closer and the real stage — the fire
-// is consumed, the hold is requested and STANDS in
-// the contract before any send, the closer is rewound
-// (its next tick does not act while the stage waits),
-// the bridge's holding report releases the stage, and
-// the resumed tick re-fires the close on the standing
-// editor hold. The send the switch performs belongs to
-// that second fire: the hold was requested BEFORE
-// CLOSE_APP.
+// Leg (the wiring, NC order): the main loop's
+// FIX190 sequence over the real closer and the real
+// stage — the fire is consumed, the hold is requested
+// and STANDS in the contract before any send, the
+// closer is rewound (its next tick does not act while
+// the stage waits), the bridge's holding report
+// releases the stage, and the resumed tick re-fires
+// the close on the standing editor hold. The send the
+// switch performs belongs to that second fire: the
+// hold was requested BEFORE CLOSE_APP. (FIX191: this
+// is now the NC seam's restored order —
+// PVLDS_FIX191_NC=bookworkfirst, flipped in-process
+// here; the shipping order is pinned by
+// TestFix191StageWiringSendFirst.)
 func TestBridgeStageWiring(t *testing.T) {
+	was191 := fix191BookworkFirst
+	fix191BookworkFirst = true
+	defer func() { fix191BookworkFirst = was191 }()
 	swapBridgeContract(t, bridgeSeed)
 	cl := &closer{}
 	fireMs := fireCloser(t, cl, 5)
@@ -302,11 +309,16 @@ func TestBridgeStageWiring(t *testing.T) {
 	}
 }
 
-// Leg (the wiring, timeout): no status file ever
-// reports holding; the stage proceeds at its deadline
-// and the resumed tick re-fires the close — a slow or
-// dead bridge never holds the close hostage.
+// Leg (the wiring, timeout, NC order): no status file
+// ever reports holding; the stage proceeds at its
+// deadline and the resumed tick re-fires the close —
+// a slow or dead bridge never holds the close
+// hostage. (FIX191: the NC seam's restored order, as
+// in TestBridgeStageWiring.)
 func TestBridgeStageWiringTimeout(t *testing.T) {
+	was191 := fix191BookworkFirst
+	fix191BookworkFirst = true
+	defer func() { fix191BookworkFirst = was191 }()
 	swapBridgeContract(t, bridgeSeed)
 	cl := &closer{}
 	fireMs := fireCloser(t, cl, 5)
@@ -323,6 +335,112 @@ func TestBridgeStageWiringTimeout(t *testing.T) {
 	}
 	if act, _ := cl.tick(fireMs+bridgeHoldWaitMs, 5, "live", true, true, true, windowState{fgIsEditor: true}); act != closeFEC {
 		t.Fatalf("the resumed tick = %v, want closeFEC", act)
+	}
+}
+
+// Leg (the wiring, FIX191): the main loop's shipping
+// sequence over the real closer, the real stage, the
+// real contract, and the faked send leaves. The
+// suspicion hold is requested on the confirm's first
+// tick, as ever; at the fire the SEND goes first — to
+// the cached editor handle, while the adoption has
+// not run (the suspicion tracker still stands, the
+// stage does not) — and the bookkeeping then adopts
+// the hold and begins the stage STANDING-ONLY: no
+// wait, the closer NOT rewound, and the ladder
+// escalates from the real send's clock.
+func TestFix191StageWiringSendFirst(t *testing.T) {
+	swapBridgeContract(t, bridgeSeed)
+	cl := &closer{}
+	var suspect bridgeSuspect
+	var stage bridgeStage
+	var cache fecTargetCache
+
+	var sendTo []uintptr
+	stageStoodAtSend, suspectStoodAtSend := true, false
+	wasTo, wasAll := fecSendTo, fecSendAll
+	fecSendTo = func(hwnd uintptr) bool {
+		sendTo = append(sendTo, hwnd)
+		stageStoodAtSend = stage.standing
+		suspectStoodAtSend = suspect.standing
+		return true
+	}
+	fecSendAll = func(int) bool {
+		t.Error("the enumeration send ran behind an acked cached send")
+		return false
+	}
+	defer func() { fecSendTo, fecSendAll = wasTo, wasAll }()
+
+	// The excursion and the confirm's first tick, with
+	// the cache fed from each tick's snapshot as in
+	// main.go, and the suspicion stage fed after each
+	// tick in the loop's order.
+	cache.note(5, 4242)
+	if act, _ := cl.tick(1000, 5, "live", true, true, true, windowState{fgIsPlayer: true, playerHWND: 777}); act != closeNone {
+		t.Fatalf("the excursion tick acted: %v", act)
+	}
+	if ev := suspect.observe(5, cl.suspicion(false), ""); ev != suspectNone {
+		t.Fatalf("the excursion tick's suspicion event = %v, want none", ev)
+	}
+	cache.note(5, 4242)
+	if act, _ := cl.tick(1100, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777}); act != closeNone {
+		t.Fatalf("the confirm's first tick acted: %v", act)
+	}
+	if ev := suspect.observe(5, cl.suspicion(false), ""); ev != suspectRequested {
+		t.Fatalf("the suspicion event = %v, want requested", ev)
+	}
+	// The fire.
+	fireMs := int64(1100) + editorForegroundConfirmMs
+	cache.note(5, 4242)
+	act, _ := cl.tick(fireMs, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777})
+	if act != closeFEC {
+		t.Fatalf("the confirm's completion = %v, want closeFEC", act)
+	}
+	// The fire branch's exact acts, in runExitFire's
+	// order (main.go's closures, minus their log lines).
+	ack := runExitFire(func() bool {
+		return closeAppSend(555, cache.hwndFor(5))
+	}, func() {
+		seq := suspect.take(5)
+		if seq == 0 {
+			seq = requestBridgeHold("")
+		}
+		stage.beginStanding(5, seq)
+	})
+	if !ack {
+		t.Fatal("the fire's send did not ack")
+	}
+	if len(sendTo) != 1 || sendTo[0] != 4242 {
+		t.Fatalf("the send went to %v, want the cached handle [4242]", sendTo)
+	}
+	if stageStoodAtSend {
+		t.Fatal("the stage already stood at the send — bookkeeping ran first")
+	}
+	if !suspectStoodAtSend {
+		t.Fatal("the suspicion hold was already taken at the send — the adoption ran first")
+	}
+	// After the bookkeeping: the adopted hold stands in
+	// the stage, standing-only, the contract's seq
+	// unmoved, and the closer keeps the fire's own
+	// stage and clock (no rewind).
+	if !stage.standing || stage.waiting {
+		t.Fatalf("the stage = %+v, want standing and not waiting", stage)
+	}
+	if stage.seq != 1 {
+		t.Fatalf("the stage's seq = %d, want the adopted suspicion hold's 1", stage.seq)
+	}
+	if c := readBridgeContract(t); c.BridgeHoldSeq != 1 || !c.BridgeHold {
+		t.Fatalf("the fire moved the contract's hold: %+v", c)
+	}
+	if cl.stage != 1 || cl.actionAtMs != fireMs {
+		t.Fatalf("the closer was rewound: stage %d, actionAtMs %d, want 1 / %d", cl.stage, cl.actionAtMs, fireMs)
+	}
+	// The ladder escalates from the real send's clock.
+	if act, _ := cl.tick(fireMs+fecGraceMs, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777}); act != closeWMClose {
+		t.Fatalf("at the FEC grace = %v, want closeWMClose", act)
+	}
+	if act, _ := cl.tick(fireMs+fecGraceMs+closeGiveUpMs, 5, "live", true, true, true, windowState{fgIsEditor: true, playerHWND: 777}); act != closeGiveUp {
+		t.Fatalf("at the close give-up = %v, want closeGiveUp", act)
 	}
 }
 
@@ -470,7 +588,14 @@ func TestCloserSuspicion(t *testing.T) {
 // seq never moves at the fire, and the stage then
 // waits and proceeds on the bridge's holding report
 // for the adopted seq, exactly as in FIX174.
+// (FIX191: the adoption itself is unchanged — it is
+// the fire tick's bookkeeping now, after the send;
+// the stage-wait tail below is the NC seam's
+// restored order, flipped in-process.)
 func TestBridgeSuspicionWiring(t *testing.T) {
+	was191 := fix191BookworkFirst
+	fix191BookworkFirst = true
+	defer func() { fix191BookworkFirst = was191 }()
 	swapBridgeContract(t, bridgeSeed)
 	cl := &closer{}
 	var suspect bridgeSuspect

@@ -28,6 +28,11 @@ func noteForegroundOwner(_ int, _ windowState) {}
 // of a leaf that cannot know it.
 func gameWindowState(_ int, _ int) windowState { return windowState{inputAgeMs: -1} }
 
+// flushWindowInventory (FIX191): this leaf's snapshot
+// stages no census line; the flush is a no-op here (the
+// real stage/flush pair lives in herd_windows.go).
+func flushWindowInventory() {}
+
 // deliverPlayerFocus off Windows/Linux: no window exists to
 // deliver focus to; the FIX117 focus duties stand their
 // attempts down here.

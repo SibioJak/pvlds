@@ -170,19 +170,43 @@ func enumerateGameWindows(gamePID int, sessionID int) []obsWindow {
 			visible: visible,
 		}})
 	}
-	logWindowInventory(gamePID, sessionID, out)
+	stageWindowInventory(gamePID, sessionID, out)
 	return out
 }
 
-// logWindowInventory writes the self-diagnosing inventory: the
+// pendingInventory is the staged census line (FIX191):
+// stageWindowInventory formats it at snapshot time (the
+// foreground facts it names are the snapshot's moment),
+// and flushWindowInventory writes it — the caller in
+// main.go flushes just after the closer's fire branch
+// every tick, so on the fire tick the CLOSE_APP send
+// line precedes the census dump the snapshot produced.
+// The dedupe state still advances at stage time: a set
+// that changes twice inside one tick prints its last
+// staged shape, exactly one line, as before.
+var pendingInventory string
+
+// flushWindowInventory writes the staged census line,
+// if one stands. Called once per tick by the main loop,
+// after the closer's fire branch (FIX191's ordering).
+func flushWindowInventory() {
+	if pendingInventory == "" {
+		return
+	}
+	logf("%s", pendingInventory)
+	pendingInventory = ""
+}
+
+// stageWindowInventory stages the self-diagnosing inventory: the
 // game pid's FULL window set (class, size, visible|hidden) the
 // first time it is observed in a session and again whenever its
 // composition changes - by class, size, or visibility - each
 // line naming the current foreground window's class and owning
 // pid. No per-poll spam: the line exists so the next field
 // surprise is answered by the log, not by another instrumented
-// build.
-func logWindowInventory(gamePID int, sessionID int, windows []obsWindow) {
+// build. (FIX191: the line is staged, not written — see
+// pendingInventory above.)
+func stageWindowInventory(gamePID int, sessionID int, windows []obsWindow) {
 	parts := make([]string, 0, len(windows))
 	for _, w := range windows {
 		vis := "hidden"
@@ -215,7 +239,7 @@ func logWindowInventory(gamePID int, sessionID int, windows []obsWindow) {
 	if set == "" {
 		set = "(none)"
 	}
-	logf("watchdog: session %d: game pid %d windows: %s; foreground %q (pid %d)", sessionID, gamePID, set, fgClass, int(fgPID))
+	pendingInventory = fmt.Sprintf("watchdog: session %d: game pid %d windows: %s; foreground %q (pid %d)", sessionID, gamePID, set, fgClass, int(fgPID))
 }
 
 // gameWindowExists reports whether a player sighting has

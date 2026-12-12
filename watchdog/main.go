@@ -131,7 +131,7 @@ import (
 // session header line alongside the launcher version the
 // contract carries, so a field log names both halves of the
 // pair that produced it.
-const WatchdogVersion = "1.1.75"
+const WatchdogVersion = "1.1.76"
 
 type Contract struct {
 	Version int  `json:"version"`
@@ -368,6 +368,28 @@ func logf(format string, args ...interface{}) {
 	if logFile != nil {
 		logFile.WriteString(line)
 		logFile.Sync()
+	}
+}
+
+// logCloseAppSent writes a fire tick's send line — the
+// line whose ABSENCE in session 587 convicted the old
+// order (FIX191). The wording is the standing one per
+// road: FIX190's per-road fired timing for closeFEC
+// (the closer recorded the elapsed that actually fired,
+// on the road that fired), the never-played bound's own
+// line for closeNeverPlayed. One writer for every send
+// site (the fire branch's send-first closure and the
+// switch's ungated road) so the line can never drift
+// between them.
+func logCloseAppSent(sessionID int, act closeAction, cl *closer, ack bool) {
+	if act == closeNeverPlayed {
+		logf("watchdog: session %d: no play latched and no table runtime in %ds - the table never became a table (editor landing); sent PinSim::FrontEndControls CLOSE_APP (acknowledged: %v)", sessionID, neverPlayedBoundMs/1000, ack)
+		return
+	}
+	if cl.fireByPlayerGone {
+		logf("watchdog: session %d: player window gone for %dms - table exit; sent PinSim::FrontEndControls CLOSE_APP (acknowledged: %v)", sessionID, cl.fireElapsedMs, ack)
+	} else {
+		logf("watchdog: session %d: editor has held the foreground for %dms - table exit; sent PinSim::FrontEndControls CLOSE_APP (acknowledged: %v)", sessionID, cl.fireElapsedMs, ack)
 	}
 }
 
@@ -658,26 +680,27 @@ func main() {
 		strikes            int
 		sessionCloser      closer
 		sessionFGTracker   fgTracker
-		sessionFocus       focusSequence     // the launch focus sequence (focus.go)
-		sessionGuard       focusGuard        // the live-session focus guard (guard.go)
-		focusHeaderLog     int               // the session the header line has been logged for
-		focusTargetLog     int               // the session the target bookkeeping belongs to
-		focusTargetHWND    uintptr           // the target last named in the log for focusTargetLog
-		actRuntimeSession  int               // the session actRuntimeMs belongs to
-		actRuntimeMs       int64             // first tick the session's runtime stamp was observed (the focus sequence's anchor)
-		pinemhiMissingLog  bool              // the manage-on-but-no-exe line has been logged this duty spell (no retry spam)
-		pinemhiLatch       pinemhiStartLatch // WATCHERFIX: a failed watcher start logs once per spell, then latches
-		pinemhiRun         pinemhiRunLatch   // APPRUN: once a session makes the watcher wanted, it stays wanted for the whole app run
-		contractGoneCount  int               // consecutive polls with the contract file missing (the stand-down debounce)
-		sessionB2S         b2sSighting       // the B2S server process sighting (b2s_sighting.go)
-		sessionDiag        diagState         // FIX151: the session's latched pvlds_diag.txt state (diag.go)
-		sessionDeathWatch  *deathWatch       // FIX170: the launcher death watch (deathwatch.go) - a held handle on the resident launcher, fed every tick of a holding session
-		deathWatchFailLog  int               // the session the death watch's open-failure line has been logged for
-		sessionBridge      bridgeRun         // FIX174: the VR bridge's spawn state for this run (bridge.go)
-		sessionBridgeStage bridgeStage       // FIX174: the exit order's bridge front stage (bridge.go)
-		sessionSuspect     bridgeSuspect     // FIX175: the suspicion stage's standing hold (bridge.go)
-		sessionBridgeLoad  bridgeLoadHold    // FIX175/FIX178: the load stand's standing hold (bridge.go)
-		sessionRecycle     bridgeRecycle     // FIX179: the bridge recycle latch (bridge.go)
+		sessionFocus       focusSequence       // the launch focus sequence (focus.go)
+		sessionGuard       focusGuard          // the live-session focus guard (guard.go)
+		focusHeaderLog     int                 // the session the header line has been logged for
+		focusTargetLog     int                 // the session the target bookkeeping belongs to
+		focusTargetHWND    uintptr             // the target last named in the log for focusTargetLog
+		actRuntimeSession  int                 // the session actRuntimeMs belongs to
+		actRuntimeMs       int64               // first tick the session's runtime stamp was observed (the focus sequence's anchor)
+		pinemhiMissingLog  bool                // the manage-on-but-no-exe line has been logged this duty spell (no retry spam)
+		pinemhiLatch       pinemhiStartLatch   // WATCHERFIX: a failed watcher start logs once per spell, then latches
+		pinemhiRun         pinemhiRunLatch     // APPRUN: once a session makes the watcher wanted, it stays wanted for the whole app run
+		contractGoneCount  int                 // consecutive polls with the contract file missing (the stand-down debounce)
+		sessionB2S         b2sSighting         // the B2S server process sighting (b2s_sighting.go)
+		sessionDiag        diagState           // FIX151: the session's latched pvlds_diag.txt state (diag.go)
+		sessionDeathWatch  *deathWatch         // FIX170: the launcher death watch (deathwatch.go) - a held handle on the resident launcher, fed every tick of a holding session
+		deathWatchFailLog  int                 // the session the death watch's open-failure line has been logged for
+		sessionBridge      bridgeRun           // FIX174: the VR bridge's spawn state for this run (bridge.go)
+		sessionFECTarget   fecTargetCache      // FIX191: the session's cached FrontEndControls target (closer.go)
+		sessionBridgeStage bridgeStage         // FIX174: the exit order's bridge front stage (bridge.go)
+		sessionSuspect     bridgeSuspect       // FIX175: the suspicion stage's standing hold (bridge.go)
+		sessionBridgeLoad  bridgeLoadHold      // FIX175/FIX178: the load stand's standing hold (bridge.go)
+		sessionRecycle     bridgeRecycle       // FIX179: the bridge recycle latch (bridge.go)
 		sessionInherited   bridgeInheritedHold // FIX182: an exit hold inherited at the start census (bridge.go)
 	)
 
@@ -1418,10 +1441,16 @@ func main() {
 				// a change also logs the new owner's window
 				// inventory (noteForegroundOwner) - a thief's
 				// identity used to stop at its class.
+				// FIX191: the owner inventory is a census
+				// dump, so its call is DEFERRED to the
+				// flush point after the closer's fire
+				// branch (fgOwnerNote below) — on the fire
+				// tick the CLOSE_APP send precedes it.
+				fgOwnerNote := false
 				if c.SessionState == "live" {
 					if ch, changed := sessionFGTracker.observe(c.SessionID, ws); changed {
 						logf("watchdog: session %d: foreground changed: %s -> %s", c.SessionID, ch.oldSide(), ch.newSide())
-						noteForegroundOwner(c.SessionID, ws)
+						fgOwnerNote = true
 					}
 				}
 				// The live-session focus guard (guard.go):
@@ -1464,6 +1493,13 @@ func main() {
 				// platform leaves. When VPX dies, the ordinary
 				// death path below relaunches the launcher.
 				sightedNow, _ := gameWindowExists(c.GamePID, c.SessionID)
+				// FIX191: the FEC target cache is fed from
+				// every closer tick's snapshot, silently —
+				// the editor handle the fire tick sends to
+				// is the one the session's snapshots have
+				// resolved all along (closer.go's
+				// fecTargetCache).
+				sessionFECTarget.note(c.SessionID, ws.editorHWND)
 				// FIX174: the bridge front stage (bridge.go)
 				// stands in front of the closer's CLOSE_APP.
 				// While a stage waits for this session, the
@@ -1475,7 +1511,13 @@ func main() {
 				// wait. The wait's own facts come from this
 				// tick's snapshot (the editor's foreground is
 				// the exit's standing evidence) and the
-				// bridge's status file.
+				// bridge's status file. FIX191: a stage
+				// WAITS only under the NC seam
+				// (PVLDS_FIX191_NC=bookworkfirst) — the
+				// shipping order sends first and begins the
+				// stage standing-only in the fire branch
+				// below, so this branch is the seam's road
+				// and a shipping run never enters it.
 				closerNowMs := time.Now().UnixMilli()
 				var act closeAction
 				var armedNow bool
@@ -1530,35 +1572,74 @@ func main() {
 					act, armedNow = sessionCloser.tick(closerNowMs, c.SessionID, c.SessionState, true, sightedNow, c.RuntimeSeenUnix > 0, ws)
 					closerTicked = true
 					if (act == closeFEC || act == closeNeverPlayed) && bridgeGateArmed(sessionDiag.bridgeOff, sessionBridge.live) {
-						// Exit detected: the hold goes FIRST.
-						// The closer is rewound to its
-						// pre-fire stage (its sustain and
-						// arming facts stand; only the fire
-						// is un-spent), the send is suppressed
-						// this tick, and the stage polls from
-						// the next tick on. When the wait
-						// ends, the resumed tick re-fires on
-						// the standing sustain and the switch
-						// below sends, unchanged.
-						// FIX175: a standing SUSPICION hold is
-						// adopted — its seq, no second
-						// request (the bridge is already
-						// presenting it; a fresh request
-						// would restart the hold it holds).
-						seq := sessionSuspect.take(c.SessionID)
-						adopted := seq != 0
-						if !adopted {
-							seq = requestBridgeHold(cardPathForHold(c, sessionDiag.bridgeNoart))
-						}
-						sessionBridgeStage.begin(c.SessionID, seq, closerNowMs)
-						sessionCloser.stage = 0
-						sessionCloser.actionAtMs = 0
-						if adopted {
-							logf("watchdog: session %d: exit detected; the suspicion hold (seq %d) stands adopted ahead of CLOSE_APP", c.SessionID, seq)
+						if !fix191BookworkFirst {
+							// FIX191: exit detected — the SEND
+							// goes first, this tick, ahead of
+							// the adoption and every census
+							// line the tick still owes.
+							// runExitFire owns the order: the
+							// send closure sends (the cached
+							// handle first) and writes the
+							// send line; the bookwork closure
+							// then adopts or requests the
+							// hold and begins the stage
+							// STANDING-ONLY — the hold stands
+							// for the return, but no wait
+							// ever freezes the closer again,
+							// so the ladder's grace clock
+							// runs from the real send.
+							fireAct := act
+							runExitFire(func() bool {
+								ack := closeAppSend(c.GamePID, sessionFECTarget.hwndFor(c.SessionID))
+								logCloseAppSent(c.SessionID, fireAct, &sessionCloser, ack)
+								return ack
+							}, func() {
+								seq := sessionSuspect.take(c.SessionID)
+								adopted := seq != 0
+								if !adopted {
+									seq = requestBridgeHold(cardPathForHold(c, sessionDiag.bridgeNoart))
+								}
+								sessionBridgeStage.beginStanding(c.SessionID, seq)
+								if adopted {
+									logf("watchdog: session %d: exit detected; CLOSE_APP sent - the suspicion hold (seq %d) stands adopted for the return", c.SessionID, seq)
+								} else {
+									logf("watchdog: session %d: exit detected; CLOSE_APP sent - bridge hold requested (seq %d) for the return", c.SessionID, seq)
+								}
+							})
+							act = closeNone
 						} else {
-							logf("watchdog: session %d: exit detected; bridge hold requested (seq %d) ahead of CLOSE_APP", c.SessionID, seq)
+							// NC seam (PVLDS_FIX191_NC=bookworkfirst):
+							// FIX190's order exactly. Exit detected:
+							// the hold goes FIRST.
+							// The closer is rewound to its
+							// pre-fire stage (its sustain and
+							// arming facts stand; only the fire
+							// is un-spent), the send is suppressed
+							// this tick, and the stage polls from
+							// the next tick on. When the wait
+							// ends, the resumed tick re-fires on
+							// the standing sustain and the switch
+							// below sends, unchanged.
+							// FIX175: a standing SUSPICION hold is
+							// adopted — its seq, no second
+							// request (the bridge is already
+							// presenting it; a fresh request
+							// would restart the hold it holds).
+							seq := sessionSuspect.take(c.SessionID)
+							adopted := seq != 0
+							if !adopted {
+								seq = requestBridgeHold(cardPathForHold(c, sessionDiag.bridgeNoart))
+							}
+							sessionBridgeStage.begin(c.SessionID, seq, closerNowMs)
+							sessionCloser.stage = 0
+							sessionCloser.actionAtMs = 0
+							if adopted {
+								logf("watchdog: session %d: exit detected; the suspicion hold (seq %d) stands adopted ahead of CLOSE_APP", c.SessionID, seq)
+							} else {
+								logf("watchdog: session %d: exit detected; bridge hold requested (seq %d) ahead of CLOSE_APP", c.SessionID, seq)
+							}
+							act = closeNone
 						}
-						act = closeNone
 					}
 				}
 				// FIX175: the suspicion stage (bridge.go).
@@ -1591,26 +1672,20 @@ func main() {
 				}
 				switch act {
 				case closeFEC:
-					ack := sendFrontEndControlsClose(c.GamePID)
-					// FIX190: the line prints the timing
-					// that actually fired, as the closer
-					// recorded it at the fire - the editor
-					// hold's elapsed on the editor road,
-					// the player-gone persistence on its
-					// road - never the standing constant.
-					if sessionCloser.fireByPlayerGone {
-						logf("watchdog: session %d: player window gone for %dms - table exit; sent PinSim::FrontEndControls CLOSE_APP (acknowledged: %v)", c.SessionID, sessionCloser.fireElapsedMs, ack)
-					} else {
-						logf("watchdog: session %d: editor has held the foreground for %dms - table exit; sent PinSim::FrontEndControls CLOSE_APP (acknowledged: %v)", c.SessionID, sessionCloser.fireElapsedMs, ack)
-					}
+					// The ungated road (no bridge bookkeeping
+					// in front of it): the send is the tick's
+					// act here too — FIX191's cached-handle
+					// send, the standing send line.
+					ack := closeAppSend(c.GamePID, sessionFECTarget.hwndFor(c.SessionID))
+					logCloseAppSent(c.SessionID, act, &sessionCloser, ack)
 				case closeNeverPlayed:
 					// FIX153: the never-played bound - the
 					// table failed into its editor and no
 					// play ever latched. The same orderly
 					// request; when VPX dies the death path
 					// below relaunches the launcher.
-					ack := sendFrontEndControlsClose(c.GamePID)
-					logf("watchdog: session %d: no play latched and no table runtime in %ds - the table never became a table (editor landing); sent PinSim::FrontEndControls CLOSE_APP (acknowledged: %v)", c.SessionID, neverPlayedBoundMs/1000, ack)
+					ack := closeAppSend(c.GamePID, sessionFECTarget.hwndFor(c.SessionID))
+					logCloseAppSent(c.SessionID, act, &sessionCloser, ack)
 				case closeWMClose:
 					ok := sendEditorClose(ws.editorHWND)
 					logf("watchdog: session %d: VPX still open after the FrontEndControls request; sent WM_CLOSE to the editor window (posted: %v)", c.SessionID, ok)
@@ -1647,6 +1722,17 @@ func main() {
 						// was; return_logic.go names the law).
 						logf("watchdog: session %d: the return was not signalled (%s); the session stands consumed by the closer's judgement alone", c.SessionID, refusalWithDeath(c, sessionDeathWatch))
 					}
+				}
+				// FIX191: the tick's deferred census dumps
+				// print here — the snapshot's staged window
+				// inventory and the foreground owner's —
+				// after the closer's fire branch, so on the
+				// fire tick the CLOSE_APP send line precedes
+				// them both. On every other tick they print
+				// at this same point: one home, no drift.
+				flushWindowInventory()
+				if fgOwnerNote {
+					noteForegroundOwner(c.SessionID, ws)
 				}
 				// Hold-exit (HOLD-EXIT): the hold watch has
 				// fired for this session — the player held

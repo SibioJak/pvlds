@@ -122,6 +122,26 @@ import "os"
 //   judgement exactly (the sustain fire, no player-gone
 //   road).
 //
+//   SEND FIRST (FIX191, session 587, 2026-12-12): FIX190 moved
+//   the DECISION to the confirm tick, but in 587 the command
+//   was still never sent: the bridge front stage intercepted
+//   the fire (hold adoption, closer rewound, send suppressed),
+//   and the resumed tick a tick later no longer stood on the
+//   editor foreground - VPX was already dying - so the ladder
+//   never re-fired, and a 9,499,280 game died with the process.
+//   The judgement is not the send. So at the fire tick the
+//   CLOSE_APP send is now the tick's FIRST act (runExitFire's
+//   order, wired in main.go): the send goes out via the cached
+//   editor handle (below), the send line logs, and only then
+//   does the tick's bookkeeping run - the hold adoption, begun
+//   standing-only so it never freezes the ladder - with the
+//   snapshot's census dumps flushed after the fire branch.
+//   Chris's ruling on the trade: the score outranks a possible
+//   desktop flash; the bridge adoption must not gate the send.
+//   The NC seam PVLDS_FIX191_NC=bookworkfirst restores the
+//   FIX190 order exactly (interception, rewind, waiting stage,
+//   resumed re-fire, enumeration send).
+//
 // THE LADDER (unchanged from the window-trigger era): (1) the
 // PinSim::FrontEndControls terminate request (published
 // protocol; PinballY's Application.cpp is the reference sender:
@@ -279,6 +299,107 @@ func (cl *closer) fireAfterMs() int64 {
 		return editorForegroundSustainMs
 	}
 	return editorForegroundConfirmMs
+}
+
+// FIX191 NC seam: PVLDS_FIX191_NC=bookworkfirst restores
+// the FIX190 fire-tick order exactly (the bridge stage's
+// interception and adoption wait before the send, the
+// enumeration send). A var, not a const, so the harness
+// can flip it in-process.
+var fix191BookworkFirst = os.Getenv("PVLDS_FIX191_NC") == "bookworkfirst"
+
+// fecTargetCache is the per-session cache of the
+// FrontEndControls target window (FIX191): the editor
+// frame's handle, resolved by the standing snapshot
+// machinery (windowState.editorHWND — the largest visible
+// VPinball-class window, the ladder's WM_CLOSE target).
+// The editor frame is created at the game process's start
+// and never recreated, so the handle is stable for the
+// process's life; the cache is nevertheless refreshed
+// silently from every closer tick's snapshot, so any
+// surprise heals on the next tick at no log cost. Fed
+// only through note (never logged); a zero reading never
+// erases a standing handle, and a new session resets.
+type fecTargetCache struct {
+	sessionID int
+	hwnd      uintptr
+}
+
+// note records this tick's resolved editor handle for
+// the session. A session change resets the cache
+// wholesale (the new session's first nonzero reading
+// is its handle).
+func (c *fecTargetCache) note(sessionID int, editorHWND uintptr) {
+	if sessionID != c.sessionID {
+		*c = fecTargetCache{sessionID: sessionID}
+	}
+	if editorHWND != 0 {
+		c.hwnd = editorHWND
+	}
+}
+
+// hwndFor returns the cached target for the session, 0
+// when none stands (the caller then takes the fresh
+// enumeration road).
+func (c *fecTargetCache) hwndFor(sessionID int) uintptr {
+	if sessionID != c.sessionID {
+		return 0
+	}
+	return c.hwnd
+}
+
+// The send leaves, var-seamed so the bench can fake them
+// (the real ones are platform code: closer_windows.go /
+// closer_other.go). fecSendAll is today's fire-path send
+// (every top-level window of the process, in enumeration
+// order, until one acks); fecSendTo is the cached-handle
+// send (the one resolved window).
+var (
+	fecSendTo  = sendFrontEndControlsCloseTo
+	fecSendAll = sendFrontEndControlsClose
+)
+
+// sendCloseApp is FIX191's fire-tick send: the cached
+// handle first — one message to the window the session
+// has been resolving all along — and on any non-ack the
+// fallback to today's exact path (the fresh enumeration
+// send), so the worst case is the pre-FIX191 send plus
+// one cheap refused message.
+func sendCloseApp(gamePID int, cachedHWND uintptr) bool {
+	if cachedHWND != 0 && fecSendTo(cachedHWND) {
+		return true
+	}
+	return fecSendAll(gamePID)
+}
+
+// closeAppSend is the send in force for a fire tick: the
+// cached-handle road, or — under the NC seam — today's
+// enumeration send alone (the FIX190 order restored
+// whole, sends included).
+func closeAppSend(gamePID int, cachedHWND uintptr) bool {
+	if fix191BookworkFirst {
+		return fecSendAll(gamePID)
+	}
+	return sendCloseApp(gamePID, cachedHWND)
+}
+
+// runExitFire performs one fire tick's two acts in the
+// order in force and returns the send's ack. send
+// performs the CLOSE_APP send and writes the send line
+// (the caller owns its wording); bookwork performs the
+// tick's remaining bookkeeping (the bridge adoption and
+// its log lines). FIX191's order: the send is the tick's
+// first observable act, the bookkeeping follows. The NC
+// seam restores FIX190's: bookkeeping (the interception
+// and the adoption wait) before the send.
+func runExitFire(send func() bool, bookwork func()) bool {
+	if fix191BookworkFirst {
+		bookwork()
+		return send()
+	}
+	ack := send()
+	bookwork()
+	return ack
 }
 
 // closer is the per-session exit detector + close ladder. The

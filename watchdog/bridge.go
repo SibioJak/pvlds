@@ -874,11 +874,15 @@ func (b *bridgeRun) recycleNow(why string) {
 }
 
 // bridgeGateArmed is the stage's whole enablement
-// law, kept pure for the bench: the stage stands in
-// front of CLOSE_APP only when a bridge was spawned
-// this run AND the session's latched diag does not
-// say bridge=off. Either leg false and the exit order
-// is exactly 1.1.58's — no request, no wait.
+// law, kept pure for the bench: the fire tick runs
+// its bridge bookkeeping (the hold adoption and the
+// stage's begin) only when a bridge was spawned this
+// run AND the session's latched diag does not say
+// bridge=off. Either leg false and the exit order is
+// exactly 1.1.58's — no request, no stage. (FIX191:
+// the bookkeeping the gate arms now runs AFTER the
+// send; the gate's pre-send interception survives
+// only under PVLDS_FIX191_NC=bookworkfirst.)
 func bridgeGateArmed(diagBridgeOff bool, spawned bool) bool {
 	return spawned && !diagBridgeOff
 }
@@ -895,7 +899,12 @@ const (
 // bridgeStage is the exit order's front stage for one
 // session's close episode: a hold stands requested and
 // the closer is rewound, waiting across ticks for the
-// bridge's first frame. standing outlives waiting: a
+// bridge's first frame. (FIX191: that waiting shape is
+// now only the NC seam's — the shipping order sends
+// CLOSE_APP first and begins the stage standing-only
+// via beginStanding, so the wait never stands between
+// the judgement and the send, and the ladder's clock
+// runs from the real send.) standing outlives waiting: a
 // hold whose wait ended in a PROCEED (the close went
 // ahead under its cover, or the session died under
 // it) still stands in the contract until an end
@@ -926,6 +935,25 @@ func (s *bridgeStage) begin(sessionID int, seq int64, nowMs int64) {
 		deadlineMs: nowMs + bridgeHoldWaitMs,
 		waiting:    true,
 		standing:   true,
+	}
+}
+
+// beginStanding opens the stage in its FIX191 shape:
+// the hold stands for the episode, but no wait stands
+// in front of anything — the CLOSE_APP send has already
+// gone out on this tick (the fire branch's bookkeeping
+// runs after it), the closer keeps ticking every tick,
+// and the hold's ends are the standing machinery's (the
+// stamp watch, the bridge's own ends, the observer),
+// exactly as after a proceeded wait. poll is never
+// called on a standing-only stage (the caller's waiting
+// branch keys on waiting), so no deadline is set.
+func (s *bridgeStage) beginStanding(sessionID int, seq int64) {
+	*s = bridgeStage{
+		sessionID: sessionID,
+		seq:       seq,
+		waiting:   false,
+		standing:  true,
 	}
 }
 

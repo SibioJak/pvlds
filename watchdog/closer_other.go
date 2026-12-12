@@ -11,4 +11,6 @@ package main
 
 func sendFrontEndControlsClose(_ int) bool { return false }
 
+func sendFrontEndControlsCloseTo(_ uintptr) bool { return false }
+
 func sendEditorClose(_ uintptr) bool { return false }

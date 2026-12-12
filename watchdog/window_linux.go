@@ -598,6 +598,11 @@ func probePlayerFocus(gamePID int, targetHWND uintptr) (attempted bool) {
 // logged in the Windows line's shape. Other owners have no
 // scripted set here and stay silent (the Windows leaf logs
 // the real enumeration).
+// flushWindowInventory (FIX191): this leaf's snapshot
+// stages no census line; the flush is a no-op here (the
+// real stage/flush pair lives in herd_windows.go).
+func flushWindowInventory() {}
+
 func noteForegroundOwner(sessionID int, ws windowState) {
 	if ws.fgPID != stubBystanderPID {
 		return
